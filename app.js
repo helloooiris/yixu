@@ -40,6 +40,50 @@ function save(next,message='已保存到本机'){
 const icons=['M3 21V3H21V21ZM12 3V21M9 10V14M15 10V14','M3 6H21V21H3ZM7 3V8M17 3V8M3 11H21M8 16L11 18L16 14','M4 20V12M12 20V4M20 20V8','M4 4H16L20 8V21H4ZM8 4V10H16V4M8 20V14H16V20']
 const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>').join('')
 const image=i=>'<img alt="" src="'+(i.photo||'rail.svg')+'">'
+// 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
+const releases=[
+ ['1.3.0','在备份页查看当前版本、检查更新和阅读更新日志。'],
+ ['1.2.0','新增穿搭日历、手动调整累计次数和「今天穿了」快捷记录。'],
+ ['1.1.0','优化 iPhone 布局、衣物编辑面板和页面切换。'],
+ ['1.0.0','支持管理衣物、记录穿搭、分析单次成本和备份恢复。']
+]
+const appVersion=releases[0][0]
+function versionPanel(){
+ main.insertAdjacentHTML('beforeend',`<article><header><h2>衣序 v${appVersion}</h2><button id="check">检查更新</button></header>
+ <div role="status" id="result" style="font-size:14px"></div>
+ <details style="margin-top:12px"><summary style="cursor:pointer;padding:10px 0;border-top:1px solid #dde3dc">更新日志</summary>
+ ${releases.map(([v,note])=>'<p><strong>v'+v+'</strong><br>'+note+'</p>').join('')}</details></article>`)
+ const button=$('#check'),result=$('#result')
+ button.onclick=async()=>{
+  button.disabled=true
+  result.textContent='正在检查…'
+  const channel=new MessageChannel()
+  let timer
+  try{
+   const reg=await navigator.serviceWorker.getRegistration()
+   await reg.update()
+   const worker=reg.installing||reg.waiting||reg.active
+   const version=await new Promise((resolve,reject)=>{
+    timer=setTimeout(reject,20000)
+    channel.port1.onmessage=e=>resolve(e.data)
+    function ask(){
+     if(worker.state==='redundant')reject()
+     if(worker.state==='activated')worker.postMessage('version',[channel.port2])
+    }
+    worker.addEventListener('statechange',ask)
+    ask()
+   })
+   if(version===appVersion)result.textContent='已是最新版本 v'+version
+   else{
+    result.textContent='新版 v'+version+' 已就绪，重新打开后生效。'
+    button.textContent='立即刷新'
+    button.onclick=()=>location.reload()
+   }
+  }catch{result.textContent='暂时无法检查更新，请联网后重试。'}
+  finally{clearTimeout(timer);channel.port1.close();button.disabled=false}
+ }
+}
+
 function render(){
  $('nav').innerHTML=['衣橱','穿搭','分析','备份'].map((s,j)=>'<button class="'+(j===page?'on':'')+'" data-tab="'+j+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[j]+'"/></svg>'+s+'</button>').join('')
  const title=['我的衣橱','穿搭日历','衣橱分析','备份与恢复'][page]
@@ -62,6 +106,7 @@ function render(){
  }else{
  main.insertAdjacentHTML('beforeend','<article><h2>导出完整备份</h2><p>本机共 '+summary(items)+'。备份包含照片、价格、去留和穿搭日期及手动次数。文件未加密，请保存到「文件」中妥善保管。</p><button class="primary" id="export">保存备份文件</button></article><article><h2>从文件恢复</h2><p>确认后将替换当前衣橱，建议先导出备份。</p><label>选择衣序 JSON 备份<input type="file" id="restore" accept=".json,application/json"></label></article><p>衣物只存于当前设备。请先在 Safari 中分享 → 添加到主屏幕，再从图标打开并录入。浏览器与主屏幕的数据可能分开，换设备或清除数据前请备份。</p>')
  $('#restore').onchange=restore
+ versionPanel()
  }
 }
 function calendar(){
