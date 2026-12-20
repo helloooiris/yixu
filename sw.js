@@ -1,4 +1,4 @@
-const version='yixu-3',files=['./','./app.js','./manifest.webmanifest','./icon.png','./rail.svg']
+const version='yixu-4',files=['./','./app.js','./manifest.webmanifest','./icon.png','./rail.svg']
 self.oninstall=e=>e.waitUntil(caches.open(version).then(c=>c.addAll(files)).then(()=>self.skipWaiting()))
 self.onactivate=e=>e.waitUntil(self.clients.claim())
 self.onfetch=e=>{
