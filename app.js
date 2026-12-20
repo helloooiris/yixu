@@ -4,7 +4,19 @@ const kinds=['上衣','下装','连衣裙','外套','鞋履','包袋','配饰','
 const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)
 const money=c=>'¥'+(c/100).toFixed(2).replace(/\.00$/,'')
-const cost=i=>i.days.length?money(i.price/i.days.length)+'/次':'还没穿过'
+const daily=(i,d)=>i.days.includes(d)?1+(i.extra?.[d]||0):0
+const dated=i=>i.days.length+Object.values(i.extra||{}).reduce((a,b)=>a+b,0)
+const total=i=>dated(i)+(i.manual||0)
+function change(i,d,delta){
+ const n=daily(i,d)+delta
+ const extra={...i.extra}
+ if(n>1)extra[d]=n-1
+ else delete extra[d]
+ const days=i.days.filter(x=>x!==d)
+ if(n>0)days.push(d)
+ return {...i,days,extra}
+}
+const cost=i=>total(i)?money(i.price/total(i))+'/次':'还没穿过'
 const positions=[0,0,0,0]
 let query=''
 let items=[],page=0,date=today(),db,timer
@@ -18,10 +30,10 @@ openDB.onsuccess=()=>{
  r.onsuccess=()=>{items=r.result||[];render()}
  r.onerror=()=>main.textContent='读取失败，请重试。'
 }
-function save(next){
+function save(next,message='已保存到本机'){
  main.inert=modal.inert=true
  const t=db.transaction('closet','readwrite')
- t.oncomplete=()=>{main.inert=modal.inert=false;items=next;modal.close();render();notify('已保存到本机')}
+ t.oncomplete=()=>{main.inert=modal.inert=false;items=next;modal.close();render();notify(message)}
  t.onabort=()=>{main.inert=modal.inert=false;alert('未保存，请检查本机剩余空间。')}
  t.objectStore('closet').put(next,'all')
 }
@@ -30,33 +42,57 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img alt="" src="'+(i.photo||'rail.svg')+'">'
 function render(){
  $('nav').innerHTML=['衣橱','穿搭','分析','备份'].map((s,j)=>'<button class="'+(j===page?'on':'')+'" data-tab="'+j+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[j]+'"/></svg>'+s+'</button>').join('')
- const title=['我的衣橱','每日穿搭','衣橱分析','备份与恢复'][page]
+ const title=['我的衣橱','穿搭日历','衣橱分析','备份与恢复'][page]
  main.innerHTML='<header><h1>'+title+'</h1>'+(page===0?'<button class="primary" id="add">＋ 添加衣物</button>':'')+'</header>'
  if(page===0){
- main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!i.days.length).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
+ main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!total(i)).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
  if(items.length){$('input').value=query;$('input').oninput=grid;grid()}
  }else if(page===1){
- main.insertAdjacentHTML('beforeend','<input type="date" max="'+today()+'" value="'+date+'"><p>已穿 '+items.filter(i=>i.days.includes(date)).length+' 件 · 点选保存，再点撤销</p><section class="grid"></section>')
- $('input').onchange=e=>{date=e.target.value&&e.target.value<=today()?e.target.value:today();render()};grid()
+ calendar()
+ grid()
  }else if(page===2){
- const worn=items.filter(i=>i.days.length).sort((a,b)=>b.days.length-a.days.length)
- const low=items.filter(i=>Date.parse(today())-Date.parse(i.bought)>=30*86400000&&i.days.length<2).sort((a,b)=>b.price-a.price)
- const max=worn[0]?.days.length
+ const worn=items.filter(i=>total(i)).sort((a,b)=>total(b)-total(a))
+ const low=items.filter(i=>Date.parse(today())-Date.parse(i.bought)>=30*86400000&&total(i)<2).sort((a,b)=>b.price-a.price)
+ const max=worn.length?total(worn[0]):0
  function rank(title,list,note,bars=false){
- main.insertAdjacentHTML('beforeend','<article><h2>'+title+'</h2><p>'+note+'</p>'+list.map(i=>'<button class="row" data-id="'+i.id+'">'+image(i)+'<span>'+esc(i.name)+'<br><small>'+money(i.price)+' · '+i.choice+'</small>'+(bars?'<progress value="'+i.days.length+'" max="'+max+'"></progress>':'')+'</span><strong>'+i.days.length+' 次<br>'+cost(i)+'</strong></button>').join('')+'</article>')}
- rank('穿得最多',worn,worn.length?'按已记录的穿着天数排列':'记录每日穿搭后查看排行。',true)
+ main.insertAdjacentHTML('beforeend','<article><h2>'+title+'</h2><p>'+note+'</p>'+list.map(i=>'<button class="row" data-id="'+i.id+'">'+image(i)+'<span>'+esc(i.name)+'<br><small>'+money(i.price)+' · '+i.choice+'</small>'+(bars?'<progress value="'+total(i)+'" max="'+max+'"></progress>':'')+'</span><strong>'+total(i)+' 次<br>'+cost(i)+'</strong></button>').join('')+'</article>')}
+ rank('穿得最多',worn,worn.length?'按已记录的穿着次数排列':'记录穿搭日历后查看排行。',true)
  rank('可能的冲动消费',low,'购入满 30 天且穿着不足 2 次，共 '+low.length+' 件，合计 '+money(low.reduce((s,i)=>s+i.price,0))+'。请结合季节和用途判断。')
- if(worn.length)rank('单次成本最低',worn.sort((a,b)=>a.price/a.days.length-b.price/b.days.length),'购入价 ÷ 穿着天数')
+ if(worn.length)rank('单次成本最低',worn.sort((a,b)=>a.price/total(a)-b.price/total(b)),'购入价 ÷ 穿着次数')
  }else{
- main.insertAdjacentHTML('beforeend','<article><h2>导出完整备份</h2><p>本机共 '+summary(items)+'。备份包含照片、价格、去留和全部穿搭日期。文件未加密，请保存到「文件」中妥善保管。</p><button class="primary" id="export">保存备份文件</button></article><article><h2>从文件恢复</h2><p>确认后将替换当前衣橱，建议先导出备份。</p><label>选择衣序 JSON 备份<input type="file" id="restore" accept=".json,application/json"></label></article><p>衣物只存于当前设备。请先在 Safari 中分享 → 添加到主屏幕，再从图标打开并录入。浏览器与主屏幕的数据可能分开，换设备或清除数据前请备份。</p>')
+ main.insertAdjacentHTML('beforeend','<article><h2>导出完整备份</h2><p>本机共 '+summary(items)+'。备份包含照片、价格、去留和穿搭日期及手动次数。文件未加密，请保存到「文件」中妥善保管。</p><button class="primary" id="export">保存备份文件</button></article><article><h2>从文件恢复</h2><p>确认后将替换当前衣橱，建议先导出备份。</p><label>选择衣序 JSON 备份<input type="file" id="restore" accept=".json,application/json"></label></article><p>衣物只存于当前设备。请先在 Safari 中分享 → 添加到主屏幕，再从图标打开并录入。浏览器与主屏幕的数据可能分开，换设备或清除数据前请备份。</p>')
  $('#restore').onchange=restore
  }
 }
+function calendar(){
+ const [year,month]=date.split('-').map(Number)
+ const pad=n=>String(n).padStart(2,'0')
+ const start=new Date(year,month-1,1).getDay()
+ const count=new Date(year,month,0).getDate()
+ const prefix=date.slice(0,7)
+ const marked=new Set(items.flatMap(i=>i.days))
+ const offset=n=>{
+  const d=new Date(year,month-1+n,1)
+  return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-01'
+ }
+ let cells=Array.from('一二三四五六日',x=>'<small>'+x+'</small>').join('')+'<span></span>'.repeat((start+6)%7)
+ for(let j=1;j<=count;j++){
+  const key=prefix+'-'+pad(j)
+  cells+='<button data-day="'+key+'" aria-label="'+key+(marked.has(key)?' 有穿搭':'')+'" aria-pressed="'+(key===date)+'" class="'+(marked.has(key)?'marked':'')+'" '+(key>today()?'disabled':'')+'>'+j+'</button>'
+ }
+ const worn=items.filter(i=>daily(i,date))
+ main.insertAdjacentHTML('beforeend','<article class="month"><header><button aria-label="上个月" data-day="'+offset(-1)+'">‹</button><strong>'+year+' 年 '+month+' 月</strong><button aria-label="下个月" data-day="'+offset(1)+'" '+(offset(1)>today()?'disabled':'')+'>›</button><button data-day="'+today()+'">今天</button></header><div class="week">'+cells+'</div></article><h2>'+month+' 月 '+Number(date.slice(-2))+' 日 · 已穿 '+worn.length+' 件</h2><p>圆点表示有穿搭。点 ＋ 或 − 调整当天次数，自动保存。</p><section class="grid"></section>')
+}
 function grid(){
  const list=items.filter(i=>page===1?i.bought<=date:(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
+ if(page===1)list.sort((a,b)=>Number(!!daily(b,date))-Number(!!daily(a,date)))
  $('section').innerHTML=list.map(i=>{
- const on=page===1&&i.days.includes(date)
- return '<button '+(page===1?'aria-pressed="'+!!on+'" ':'')+'class="card '+(on?'active':'')+'" data-id="'+i.id+'">'+image(i)+esc(i.name)+'<br><small>'+i.kind+' · '+i.days.length+' 次 · '+cost(i)+'</small></button>'
+ const n=daily(i,page===1?date:today())
+ const key=' data-id="'+i.id+'"'
+ const info='<button class="card '+(page===1&&n?'active':'')+'"'+key+'>'+image(i)+esc(i.name)+'<br><small>累计 '+total(i)+' 次 · '+cost(i)+'</small></button>'
+ const controls=page===0?'<button class="quick '+(n?'done':'')+'"'+key+' data-quick="1">'+(n?'✓ 今日已穿 '+n+' 次':'今天穿了')+'</button>':
+ '<div class="step"><button aria-label="当天减一次"'+key+' data-step="-1" '+(!n?'disabled':'')+'>−</button><strong>'+n+' 次</strong><button aria-label="当天加一次"'+key+' data-step="1">＋</button></div>'
+ return '<div class="piece">'+info+controls+'</div>'
  }).join('')||'<p>'+(page?'当天没有可选衣物，请先添加衣物或检查购入日期。':'没有找到相似衣物')+'</p>'
 }
 document.onclick=e=>{
@@ -73,11 +109,16 @@ document.onclick=e=>{
  }
  if(b.id==='add'||b.id==='first')editor()
  if(b.id==='export')backup()
+ if(b.dataset.day){date=b.dataset.day;render();return}
  if(b.dataset.id){
- const i=items.find(x=>x.id===b.dataset.id)
- if(page!==1)return editor(i)
- const days=i.days.includes(date)?i.days.filter(d=>d!==date):[...i.days,date]
- save(items.map(x=>x===i?{...i,days}:x))
+  const i=items.find(x=>x.id===b.dataset.id)
+  if(!b.dataset.quick&&!b.dataset.step&&page!==1)return editor(i)
+  const d=page===1?date:today()
+  const n=daily(i,d)
+  if(b.dataset.quick&&n){page=1;date=d;render();scrollTo(0,0);return}
+  const updated=change(i,d,b.dataset.step?Number(b.dataset.step):n?-1:1)
+  if(page===0)query=$('input[type=search]').value
+  save(items.map(x=>x===i?updated:x),'当日 '+daily(updated,d)+' 次 · 累计 '+total(updated)+' 次')
  }
 }
 async function photoData(f){
@@ -91,9 +132,19 @@ async function photoData(f){
 }
 function editor(old){
  const i=old||{id:crypto.randomUUID(),name:'',photo:'',bought:today(),days:[]}
- modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" src="'+(i.photo||'rail.svg')+'"><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><label>名称<input required maxlength="80" id="name" placeholder="如 米白亚麻衬衫" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>'+i.days.length+' 次 · '+cost(i)+' · 最近穿着 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
+ modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><img class="photo"  src="'+(i.photo||'rail.svg')+'"><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><label>名称<input required maxlength="80" id="name" placeholder="如 米白亚麻衬衫" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
  modal.showModal();modal.scrollTop=0
  $('#cancel').onclick=()=>modal.close()
+ const times=$('#times')
+ function refresh(){
+  const n=times.valueAsNumber
+  $('#less').disabled=!(n>dated(i))
+  $('#detail').textContent=times.validity.valid?'日历 '+dated(i)+' 次 ＋ 手动 '+(n-dated(i))+' 次 · '+(n?money(Math.round(Number($('#price').value)*100)/n)+'/次':'还没穿过'):'累计次数不能小于日历记录的 '+dated(i)+' 次'
+ }
+ $('#less').onclick=()=>{times.stepDown();refresh()}
+ $('#more').onclick=()=>{times.stepUp();refresh()}
+ times.oninput=$('#price').oninput=refresh
+ refresh()
  let photo=i.photo
  $('#pic').onchange=async e=>{
  if(!e.target.files.length)return
@@ -106,12 +157,12 @@ function editor(old){
  const name=$('#name').value.trim()
  if(!name)return alert('请输入名称')
  query=''
- save([{...i,name,photo,price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value},...items.filter(x=>x!==old)])
+ save([{...i,manual:times.valueAsNumber-dated(i),name,photo,price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value},...items.filter(x=>x!==old)])
  }
 }
-function summary(a){return a.length+' 件衣物、'+a.reduce((s,i)=>s+i.days.length,0)+' 次穿着、'+a.filter(i=>i.photo).length+' 张照片'}
+function summary(a){return a.length+' 件衣物、'+a.reduce((s,i)=>s+total(i),0)+' 次穿着、'+a.filter(i=>i.photo).length+' 张照片'}
 async function backup(){
- const file=new File([JSON.stringify({format:'yixu-1',items})],'Yixu-'+today()+'.json',{type:'application/json'})
+ const file=new File([JSON.stringify({format:'yixu-2',items})],'Yixu-'+today()+'.json',{type:'application/json'})
  if(navigator.canShare?.({files:[file]})){
  try{await navigator.share({files:[file]});return}catch(e){if(e.name==='AbortError')return}
  }
@@ -120,8 +171,10 @@ async function backup(){
 function validDate(d){return typeof d==='string'&&/^\d{4}-\d\d-\d\d$/.test(d)&&d<=today()&&new Date(d).toISOString().startsWith(d)}
 function valid(data){
  const a=data.items
- return data.format==='yixu-1'&&Array.isArray(a)&&new Set(a.map(i=>i.id)).size===a.length&&a.every(i=>
- typeof i.id==='string'&&/^[a-f0-9-]{36}$/.test(i.id)&&typeof i.name==='string'&&i.name.trim()&&i.name.length<=80&&kinds.includes(i.kind)&&choices.includes(i.choice)&&Number.isSafeInteger(i.price)&&i.price>=0&&i.price<=99999999900&&validDate(i.bought)&&Array.isArray(i.days)&&new Set(i.days).size===i.days.length&&i.days.every(d=>validDate(d)&&d>=i.bought)&&typeof i.photo==='string'&&(!i.photo||/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(i.photo)))
+ return ['yixu-1','yixu-2'].includes(data.format)&&Array.isArray(a)&&new Set(a.map(i=>i.id)).size===a.length&&a.every(i=>
+ typeof i.id==='string'&&/^[a-f0-9-]{36}$/.test(i.id)&&typeof i.name==='string'&&i.name.trim()&&i.name.length<=80&&kinds.includes(i.kind)&&choices.includes(i.choice)&&Number.isSafeInteger(i.price)&&i.price>=0&&i.price<=99999999900&&validDate(i.bought)&&Array.isArray(i.days)&&new Set(i.days).size===i.days.length&&i.days.every(d=>validDate(d)&&d>=i.bought)&&
+ (i.manual===undefined||Number.isSafeInteger(i.manual)&&i.manual>=0)&&
+ (i.extra===undefined||i.extra&&typeof i.extra==='object'&&!Array.isArray(i.extra)&&Object.entries(i.extra).every(([d,v])=>i.days.includes(d)&&Number.isSafeInteger(v)&&v>0))&&Number.isSafeInteger(total(i))&&typeof i.photo==='string'&&(!i.photo||/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(i.photo)))
 }
 async function restore(e){
  const f=e.target.files[0];if(!f)return
