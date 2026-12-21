@@ -39,9 +39,10 @@ function save(next,message='已保存到本机'){
 }
 const icons=['M3 21V3H21V21ZM12 3V21M9 10V14M15 10V14','M3 6H21V21H3ZM7 3V8M17 3V8M3 11H21M8 16L11 18L16 14','M4 20V12M12 20V4M20 20V8','M4 4H16L20 8V21H4ZM8 4V10H16V4M8 20V14H16V20']
 const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>').join('')
-const image=i=>'<img alt="" src="'+(i.photo||'rail.svg')+'">'
+const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.4.0','照片主色与类别自动命名，支持拖动裁剪、缩放和 480 像素压缩。备份页可查看照片占用并压缩历史照片。'],
  ['1.3.0','在备份页查看当前版本、检查更新和阅读更新日志。'],
  ['1.2.0','新增穿搭日历、手动调整累计次数和「今天穿了」快捷记录。'],
  ['1.1.0','优化 iPhone 布局、衣物编辑面板和页面切换。'],
@@ -106,6 +107,7 @@ function render(){
  }else{
  main.insertAdjacentHTML('beforeend','<article><h2>导出完整备份</h2><p>本机共 '+summary(items)+'。备份包含照片、价格、去留和穿搭日期及手动次数。文件未加密，请保存到「文件」中妥善保管。</p><button class="primary" id="export">保存备份文件</button></article><article><h2>从文件恢复</h2><p>确认后将替换当前衣橱，建议先导出备份。</p><label>选择衣序 JSON 备份<input type="file" id="restore" accept=".json,application/json"></label></article><p>衣物只存于当前设备。请先在 Safari 中分享 → 添加到主屏幕，再从图标打开并录入。浏览器与主屏幕的数据可能分开，换设备或清除数据前请备份。</p>')
  $('#restore').onchange=restore
+ storagePanel()
  versionPanel()
  }
 }
@@ -166,18 +168,127 @@ document.onclick=e=>{
   save(items.map(x=>x===i?updated:x),'当日 '+daily(updated,d)+' 次 · 累计 '+total(updated)+' 次')
  }
 }
-async function photoData(f){
- const img=new Image(),url=URL.createObjectURL(f)
- try{img.src=url;await img.decode()
- const canvas=document.createElement('canvas'),scale=Math.min(1,800/Math.max(img.width,img.height))
- canvas.width=img.width*scale;canvas.height=img.height*scale
- canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height)
- return canvas.toDataURL('image/jpeg',0.8)
- }finally{URL.revokeObjectURL(url)}
+const size=n=>n>=1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(1)+' KB'
+const usage=list=>list.reduce((n,i)=>n+i.photo.length,0)
+async function decodePhoto(src){
+ const img=new Image()
+ img.src=src
+ await img.decode()
+ return img
+}
+function jpeg(canvas){
+ const data=canvas.toDataURL('image/jpeg',0.74)
+ if(!data.startsWith('data:image/jpeg;base64,'))throw Error()
+ return data
+}
+function storagePanel(){
+ const before=usage(items)
+ main.insertAdjacentHTML('beforeend',`<article><h2>照片占用 · 约 ${size(before)}</h2>
+ <p>按本机照片编码大小估算。压缩只处理长边超过 480 像素的照片，保留原比例，跳过体积未变小的照片。</p>
+ <p>压缩会降低画质，请先在上方保存完整备份。手机相册不受影响。</p>
+ <button id="shrink" ${before?'':'disabled'}>压缩历史照片</button></article>`)
+ $('#shrink').onclick=async()=>{
+  modal.innerHTML='<h2>压缩历史照片</h2><p id="progress">计算中…</p><header><button id="stop">取消</button><button class="primary" id="apply" hidden>确认替换</button></header>'
+  modal.style.padding='22px 22px calc(22px + env(safe-area-inset-bottom))'
+  modal.showModal()
+  modal.onclose=()=>{modal.style.padding='';modal.onclose=null}
+  const progress=$('#progress'),next=items.slice(),canvas=document.createElement('canvas')
+  $('#stop').onclick=()=>modal.close()
+  let changed=0
+  try{
+   for(const [j,i] of items.entries()){
+    if(!i.photo)continue
+    progress.textContent='正在检查 '+(j+1)+' / '+items.length
+    const img=await decodePhoto(i.photo)
+    if(!modal.open||!progress.isConnected)return
+    const scale=480/Math.max(img.width,img.height)
+    if(scale>=1)continue
+    canvas.width=Math.max(1,Math.round(img.width*scale))
+    canvas.height=Math.max(1,Math.round(img.height*scale))
+    canvas.getContext('2d').drawImage(img,0,0,canvas.width,canvas.height)
+    const photo=jpeg(canvas)
+    if(photo.length<i.photo.length){next[j]={...i,photo};changed++}
+   }
+   if(!changed){progress.textContent='没有需要压缩的照片。';return}
+   const after=usage(next)
+   progress.textContent=changed+' 张可压缩。照片总量从 '+size(before)+' 降至 '+size(after)+'，预计节省 '+size(before-after)+'。请确认已备份，替换后须用备份恢复原图。'
+   $('#apply').hidden=false
+   $('#apply').onclick=()=>save(next,'已压缩 '+changed+' 张，节省 '+size(before-after))
+  }catch{progress.textContent='照片读取失败，未替换任何照片。'}
+ }
+}
+function colorName(r,g,b){
+ const v=Math.max(r,g,b),d=v-Math.min(r,g,b)
+ if(v<46)return '黑色'
+ if(d<20)return v>231?'白色':v>156?'浅灰色':v<98?'深灰色':'灰色'
+ const h=((v===r?(g-b)/d:v===g?2+(b-r)/d:4+(r-g)/d)*60+360)%360
+ if(h<16||h>=340)return v>185&&d/v<0.55?'粉色':'红色'
+ if(h<55&&d/v<0.32&&v>172)return '米色'
+ if(h<52&&v<178)return '棕色'
+ if(h<40)return '橙色'
+ if(h<68)return '黄色'
+ if(h<165)return '绿色'
+ if(h<190)return '青色'
+ if(h<256)return v<116?'深蓝色':'蓝色'
+ return h<316?'紫色':'粉色'
+}
+function photoEditor(i){
+ const field=$('#pic'),name=$('#name'),kind=$('#kind'),preview=$('.photo')
+ const canvas=$('#crop'),ctx=canvas.getContext('2d'),zoom=$('#zoom'),btn=$('#save')
+ let img,x=0,y=0,drag,edited=false,auto=!i.name
+ function suggest(){
+  if(!img||!auto)return
+  const pixels=ctx.getImageData(120,120,240,240).data,votes={}
+  for(let j=0;j<pixels.length;j+=76){
+   const c=colorName(pixels[j],pixels[j+1],pixels[j+2])
+   votes[c]=(votes[c]||0)+1
+  }
+  name.value=Object.keys(votes).sort((a,b)=>votes[b]-votes[a])[0]+kind.value
+ }
+ function draw(){
+  const scale=480*zoom.value/Math.max(img.width,img.height)
+  const w=img.width*scale,h=img.height*scale
+  const clamp=(offset,len)=>Math.max(-Math.abs(480-len)/2,Math.min(Math.abs(480-len)/2,offset))
+  x=clamp(x,w);y=clamp(y,h)
+  ctx.fillStyle='#f2f1eb';ctx.fillRect(0,0,480,480)
+  ctx.drawImage(img,(480-w)/2+x,(480-h)/2+y,w,h)
+  suggest()
+ }
+ function reset(){x=y=0;zoom.value='1';draw()}
+ async function load(file){
+  const url=file?URL.createObjectURL(file):i.photo
+  btn.disabled=field.disabled=true
+  try{
+   const decoded=await decodePhoto(url)
+   if(!field.isConnected||!modal.open)return
+   img=decoded
+   preview.hidden=true;preview.style.display='none'
+   $('#cropTools').hidden=false
+   $('#recrop').hidden=true
+   reset();edited=true
+  }catch{alert('无法读取照片，请重选 JPG 或 PNG')}
+  finally{if(file)URL.revokeObjectURL(url);field.value='';btn.disabled=field.disabled=false}
+ }
+ field.onchange=()=>{if(field.files[0])load(field.files[0])}
+ $('#recrop').onclick=()=>load()
+ $('#resetCrop').onclick=reset
+ name.oninput=()=>{auto=!name.value.trim()}
+ kind.onchange=suggest
+ zoom.oninput=draw
+ canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,x,y]}
+ canvas.onpointermove=e=>{
+  if(!drag||!canvas.hasPointerCapture(e.pointerId))return
+  x=drag[2]+(e.clientX-drag[0])*480/canvas.clientWidth
+  y=drag[3]+(e.clientY-drag[1])*480/canvas.clientHeight
+  draw()
+ }
+ canvas.onlostpointercapture=()=>{drag=null}
+ modal.onclose=()=>{img=null;modal.onclose=null}
+ return ()=>edited?jpeg(canvas):i.photo
 }
 function editor(old){
  const i=old||{id:crypto.randomUUID(),name:'',photo:'',bought:today(),days:[]}
- modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><img class="photo"  src="'+(i.photo||'rail.svg')+'"><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><label>名称<input required maxlength="80" id="name" placeholder="如 米白亚麻衬衫" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
+ modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="480" height="480" id="crop" style="display:block;width:100%;max-width:245px;margin:auto;border-radius:16px;touch-action:none"></canvas><header><small>拖动照片调整位置</small><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 480 × 480 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
  modal.showModal();modal.scrollTop=0
  $('#cancel').onclick=()=>modal.close()
  const times=$('#times')
@@ -190,15 +301,12 @@ function editor(old){
  $('#more').onclick=()=>{times.stepUp();refresh()}
  times.oninput=$('#price').oninput=refresh
  refresh()
- let photo=i.photo
- $('#pic').onchange=async e=>{
- if(!e.target.files.length)return
- const btn=$('#save'),preview=$('.photo');btn.disabled=true
- try{photo=await photoData(e.target.files[0]);preview.src=photo}catch{alert('无法读取照片，请重选 JPG 或 PNG')}finally{btn.disabled=false}
- }
+ const getPhoto=photoEditor(i)
  if(old)$('#remove').onclick=()=>{if(confirm('删除这件衣物与所有穿着记录？'))save(items.filter(x=>x!==old))}
  $('form').onsubmit=e=>{
  e.preventDefault()
+ let photo
+ try{photo=getPhoto()}catch{return alert('照片处理失败，请重新选图。')}
  const name=$('#name').value.trim()
  if(!name)return alert('请输入名称')
  query=''
