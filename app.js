@@ -1,6 +1,6 @@
 'use strict'
 const $=s=>document.querySelector(s), main=$('main'), modal=$('dialog')
-const kinds=['上衣','下装','连衣裙','外套','鞋履','包袋','配饰','其他'], choices=['未决定','保留','再观察','考虑转出']
+const kinds=['上衣','裤子','下装','连衣裙','外套','鞋履','包袋','配饰','其他'], choices=['未决定','保留','再观察','考虑转出']
 const esc=s=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;')
 const today=()=>new Date(Date.now()-new Date().getTimezoneOffset()*60000).toISOString().slice(0,10)
 const money=c=>'¥'+(c/100).toFixed(2).replace(/\.00$/,'')
@@ -18,7 +18,7 @@ function change(i,d,delta){
 }
 const cost=i=>total(i)?money(i.price/total(i))+'/次':'还没穿过'
 const positions=[0,0,0,0]
-let query=''
+let query='',category='全部类别',managing=false
 let items=[],page=0,date=today(),db,timer
 function notify(s){clearTimeout(timer);$('#msg').textContent=s;$('#msg').hidden=false;timer=setTimeout(()=>$('#msg').hidden=true,3000)}
 const openDB=indexedDB.open('yixu',1)
@@ -42,6 +42,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.6.0','衣橱卡片只展示照片、名称和累计次数。按类别筛选，新增「裤子」。点「管理」修改资料，日常穿着统一到「穿搭」记录。'],
  ['1.5.0','穿搭日历默认收起，选日后自动收起。只有 ＋ 和 − 能调整当天次数，点图片和文字不再修改记录，记录后衣物保持原位。'],
  ['1.4.0','照片主色与类别自动命名，支持拖动裁剪、缩放和 480 像素压缩。备份页可查看照片占用并压缩历史照片。'],
  ['1.3.0','在备份页查看当前版本、检查更新和阅读更新日志。'],
@@ -91,8 +92,19 @@ function render(monthView){
  const title=['我的衣橱','穿搭日历','衣橱分析','备份与恢复'][page]
  main.innerHTML='<header><h1>'+title+'</h1>'+(page===0?'<button class="primary" id="add">＋ 添加衣物</button>':'')+'</header>'
  if(page===0){
- main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!total(i)).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
- if(items.length){$('input').value=query;$('input').oninput=grid;grid()}
+ main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!total(i)).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><header style="margin-bottom:14px"><select id="category" aria-label="筛选衣物类别" style="width:auto;flex:1;margin:0">'+options(['全部类别',...kinds],category)+'</select><button id="manage" aria-pressed="'+managing+'">'+(managing?'完成':'管理')+'</button></header><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
+ if(items.length){
+  $('input').value=query
+  $('input').oninput=grid
+  $('#category').onchange=e=>{category=e.target.value;grid()}
+  $('#manage').onclick=e=>{
+   managing=!managing
+   e.currentTarget.textContent=managing?'完成':'管理'
+   e.currentTarget.setAttribute('aria-pressed',managing)
+   grid()
+  }
+  grid()
+ }
  }else if(page===1){
  calendar(monthView,!!monthView)
  grid()
@@ -149,13 +161,17 @@ function calendar(view=date,expanded=false){
 
 }
 function grid(){
- const list=items.filter(i=>page===1?i.bought<=date:(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
+ const list=items.filter(i=>page===1?i.bought<=date:(category==="全部类别"||category===i.kind)&&(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
  $('section').innerHTML=list.map(i=>{
- const n=daily(i,page===1?date:today())
  const key=' data-id="'+i.id+'"'
- const content=image(i)+esc(i.name)+'<br><small>累计 '+total(i)+' 次 · '+cost(i)+'</small>'
- const info=page===1?'<div class="card '+(n?'active':'')+'">'+content+'</div>':'<button class="card"'+key+'>'+content+'</button>'
- const controls=page===0?'<button class="quick '+(n?'done':'')+'"'+key+' data-quick="1">'+(n?'✓ 今日已穿 '+n+' 次':'今天穿了')+'</button>':
+ const content=image(i)+esc(i.name)+'<br><small>累计 '+total(i)+' 次'
+ if(page===0){
+  const card=managing?'<button class="card"'+key+'>'+content+' · 编辑</small></button>':'<div class="card">'+content+'</small></div>'
+  return '<div class="piece">'+card+'</div>'
+ }
+ const n=daily(i,date)
+ const info='<div class="card '+(n?'active':'')+'">'+content+' · '+cost(i)+'</small></div>'
+ const controls=
  '<div class="step"><button aria-label="当天减一次"'+key+' data-step="-1" '+(!n?'disabled':'')+'>−</button><strong>'+n+' 次</strong><button aria-label="当天加一次"'+key+' data-step="1">＋</button></div>'
  return '<div class="piece">'+info+controls+'</div>'
  }).join('')||'<p>'+(page?'当天没有可选衣物，请先添加衣物或检查购入日期。':'没有找到相似衣物')+'</p>'
@@ -167,6 +183,7 @@ document.onclick=e=>{
   if(page!==next){
    positions[page]=scrollY
    if(page===0) query=$('input[type=search]')?.value||''
+   managing=false
    page=next
    render()
    scrollTo(0,positions[page])
@@ -178,14 +195,10 @@ document.onclick=e=>{
  if(b.dataset.day){date=b.dataset.day;render();return}
  if(b.dataset.id){
   const i=items.find(x=>x.id===b.dataset.id)
-  if(page===1&&!['1','-1'].includes(b.dataset.step))return
-  if(page!==1&&!b.dataset.quick)return editor(i)
-  const d=page===1?date:today()
-  const n=daily(i,d)
-  if(b.dataset.quick&&n){page=1;date=d;render();scrollTo(0,0);return}
-  const updated=change(i,d,page===1?Number(b.dataset.step):1)
-  if(page===0)query=$('input[type=search]').value
-  save(items.map(x=>x===i?updated:x),'当日 '+daily(updated,d)+' 次 · 累计 '+total(updated)+' 次')
+  if(page===2||page===0&&managing)return editor(i)
+  if(page!==1||!['1','-1'].includes(b.dataset.step))return
+  const updated=change(i,date,Number(b.dataset.step))
+  save(items.map(x=>x===i?updated:x),'当日 '+daily(updated,date)+' 次 · 累计 '+total(updated)+' 次')
  }
 }
 const size=n=>n>=1048576?(n/1048576).toFixed(2)+' MB':(n/1024).toFixed(1)+' KB'
@@ -330,6 +343,8 @@ function editor(old){
  const name=$('#name').value.trim()
  if(!name)return alert('请输入名称')
  query=''
+ managing=false
+ category='全部类别'
  save([{...i,manual:times.valueAsNumber-dated(i),name,photo,price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value},...items.filter(x=>x!==old)])
  }
 }
