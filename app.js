@@ -18,6 +18,7 @@ function change(i,d,delta){
 }
 const cost=i=>total(i)?money(i.price/total(i))+'/次':'还没穿过'
 const positions=[0,0,0,0]
+let season='全部季节'
 let query='',category='全部类别',managing=false
 let items=[],page=0,date=today(),db,timer
 function notify(s){clearTimeout(timer);$('#msg').textContent=s;$('#msg').hidden=false;timer=setTimeout(()=>$('#msg').hidden=true,3000)}
@@ -42,6 +43,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.8.0','衣橱可按季节和类别组合筛选，添加衣物时预选季节，支持多选。新增原图框选裁剪，新照片保存为 720 像素方图。'],
  ['1.7.0','衣橱和穿搭统一缩略图大小与留白。自动整理纯色背景商品图，复杂照片保留完整画面，不改动已存照片。'],
  ['1.6.0','衣橱卡片只展示照片、名称和累计次数。按类别筛选，新增「裤子」。点「管理」修改资料，日常穿着统一到「穿搭」记录。'],
  ['1.5.0','穿搭日历默认收起，选日后自动收起。只有 ＋ 和 − 能调整当天次数，点图片和文字不再修改记录，记录后衣物保持原位。'],
@@ -93,10 +95,11 @@ function render(monthView){
  const title=['我的衣橱','穿搭日历','衣橱分析','备份与恢复'][page]
  main.innerHTML='<header><h1>'+title+'</h1>'+(page===0?'<button class="primary" id="add">＋ 添加衣物</button>':'')+'</header>'
  if(page===0){
- main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!total(i)).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><header style="margin-bottom:14px"><select id="category" aria-label="筛选衣物类别" style="width:auto;flex:1;margin:0">'+options(['全部类别',...kinds],category)+'</select><button id="manage" aria-pressed="'+managing+'">'+(managing?'完成':'管理')+'</button></header><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
+ main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!total(i)).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><header style="margin-bottom:14px"><select id="category" aria-label="筛选衣物类别" style="width:auto;flex:1;margin:0">'+options(['全部类别',...kinds],category)+'</select><select id="season" aria-label="筛选季节" style="width:auto;flex:1;margin:0">'+options(['全部季节',...seasons,'未标注'],season)+'</select><button id="manage"  aria-pressed="'+managing+'">'+(managing?'完成':'管理')+'</button></header><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
  if(items.length){
   $('input').value=query
   $('input').oninput=grid
+  $('#season').onchange=e=>{season=e.target.value;grid()}
   $('#category').onchange=e=>{category=e.target.value;grid()}
   $('#manage').onclick=e=>{
    managing=!managing
@@ -164,7 +167,7 @@ function calendar(view=date,expanded=false){
 // 只生成显示用缩略图。先跳过旧版补边，再从四周寻找连通的纯色背景。
 const previews=new WeakMap()
 function thumbnail(img){
- const s=400,bg='#f2f1eb'
+ const s=540,bg='#f2f1eb'
  const canvas=document.createElement('canvas')
  canvas.width=canvas.height=s
  const ctx=canvas.getContext('2d')
@@ -225,7 +228,7 @@ function thumbnail(img){
  return out.toDataURL('image/jpeg',.9)
 }
 function grid(){
- const list=items.filter(i=>page===1?i.bought<=date:(category==="全部类别"||category===i.kind)&&(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
+ const list=items.filter(i=>page===1?i.bought<=date:(category==="全部类别"||category===i.kind)&&(season==='全部季节'||(season==='未标注'?!i.seasons?.length:i.seasons?.includes(season)))&&(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
  $('section').innerHTML=list.map(i=>{
  const key=' data-id="'+i.id+'"'
  const content='<img loading="lazy" style="background:#f2f1eb" alt="" src="'+(previews.get(i)||i.photo||'rail.svg')+'">'+esc(i.name)+'<br><small>累计 '+total(i)+' 次'
@@ -284,8 +287,8 @@ async function decodePhoto(src){
  await img.decode()
  return img
 }
-function jpeg(canvas){
- const data=canvas.toDataURL('image/jpeg',0.74)
+function jpeg(canvas,quality=.74){
+ const data=canvas.toDataURL('image/jpeg',quality)
  if(!data.startsWith('data:image/jpeg;base64,'))throw Error()
  return data
 }
@@ -340,29 +343,114 @@ function colorName(r,g,b){
  if(h<256)return v<116?'深蓝色':'蓝色'
  return h<316?'紫色':'粉色'
 }
+const seasons=['春','夏','秋','冬']
+function guessSeasons(text,kind){
+ const named=seasons.filter(s=>text.includes(s))
+ if(named.length)return named
+ if(/羽绒|加绒|棉服|棉袄|雪地|保暖|厚款/.test(text))return ['冬']
+ if(/短袖|背心|短裤|凉鞋|吊带|泳|防晒|沙滩/.test(text))return ['夏']
+ if(/毛衣|羊绒|羊毛|大衣|围巾|靴/.test(text))return ['秋','冬']
+ if(/卫衣|衬衫|长袖|风衣|夹克|薄款/.test(text))return ['春','秋']
+ if(kind==='连衣裙')return ['春','夏','秋']
+ if(kind==='外套')return ['春','秋','冬']
+ if(kind==='上衣')return ['春','秋']
+ return seasons
+}
+function seasonEditor(i){
+ const group=$('#seasons'),buttons=[...group.querySelectorAll('button')]
+ let manual=!!i.seasons,fileName=''
+ const selected=()=>buttons.filter(b=>b.ariaPressed==='true').map(b=>b.textContent)
+ function paint(values){
+  for(const b of buttons){
+   const on=values.includes(b.textContent)
+   b.ariaPressed=String(on)
+   b.className=on?'primary':''
+  }
+  $('#seasonHint').textContent=manual?'可多选，全部取消即为未标注':'根据名称、文件名和类别预选，可多选或取消'
+ }
+ function suggest(){
+  if(!manual)paint(guessSeasons($('#name').value+' '+fileName,$('#kind').value))
+ }
+ buttons.forEach(b=>b.onclick=()=>{
+  manual=true
+  const current=selected(),s=b.textContent
+  paint(current.includes(s)?current.filter(v=>v!==s):[...current,s])
+ })
+ $('#pic').addEventListener('change',e=>{fileName=e.target.files[0]?.name||'';suggest()})
+ $('#name').addEventListener('input',suggest)
+ $('#kind').addEventListener('change',suggest)
+ if(i.seasons)paint(i.seasons)
+ else suggest()
+ return selected
+}
 function photoEditor(i){
  const field=$('#pic'),name=$('#name'),kind=$('#kind'),preview=$('.photo')
  const canvas=$('#crop'),ctx=canvas.getContext('2d'),zoom=$('#zoom'),btn=$('#save')
  let img,x=0,y=0,drag,edited=false,auto=!i.name
  function suggest(){
   if(!img||!auto)return
-  const pixels=ctx.getImageData(120,120,240,240).data,votes={}
+  const pixels=ctx.getImageData(180,180,360,360).data,votes={}
   for(let j=0;j<pixels.length;j+=76){
    const c=colorName(pixels[j],pixels[j+1],pixels[j+2])
    votes[c]=(votes[c]||0)+1
   }
   name.value=Object.keys(votes).sort((a,b)=>votes[b]-votes[a])[0]+kind.value
  }
+ const clip=$('#clip')
+ let box,source,view,selecting=false
+ function mode(on){
+  selecting=on;drag=null
+  clip.textContent=on?'取消框选':'框选裁剪'
+  $('#cropHint').textContent=on?'拖出保留区域，松手裁剪':'拖动照片调整位置'
+  zoom.disabled=on
+ }
  function draw(){
-  const scale=480*zoom.value/Math.max(img.width,img.height)
-  const w=img.width*scale,h=img.height*scale
-  const clamp=(offset,len)=>Math.max(-Math.abs(480-len)/2,Math.min(Math.abs(480-len)/2,offset))
+  const [sx,sy,sw,sh]=source
+  const scale=720*zoom.value/Math.max(sw,sh)
+  const w=sw*scale,h=sh*scale
+  const clamp=(offset,len)=>Math.max(-Math.abs(720-len)/2,Math.min(Math.abs(720-len)/2,offset))
   x=clamp(x,w);y=clamp(y,h)
-  ctx.fillStyle='#f2f1eb';ctx.fillRect(0,0,480,480)
-  ctx.drawImage(img,(480-w)/2+x,(480-h)/2+y,w,h)
+  view={left:(720-w)/2+x,top:(720-h)/2+y,scale}
+  ctx.fillStyle='#f2f1eb';ctx.fillRect(0,0,720,720)
+  ctx.imageSmoothingQuality='high'
+  ctx.drawImage(img,sx,sy,sw,sh,view.left,view.top,w,h)
   suggest()
  }
- function reset(){x=y=0;zoom.value='1';draw()}
+ function fit(){mode(false);x=y=0;zoom.value='1';draw()}
+ function reset(){source=[0,0,img.naturalWidth,img.naturalHeight];fit()}
+ clip.onclick=()=>{mode(!selecting);draw()}
+ function point(e){
+  const r=canvas.getBoundingClientRect()
+  return [(e.clientX-r.left)*720/r.width,(e.clientY-r.top)*720/r.height].map(v=>Math.max(0,Math.min(720,v)))
+ }
+ canvas.onpointerdown=e=>{
+  if(!e.isPrimary)return
+  canvas.setPointerCapture(e.pointerId)
+  drag=[...point(e),x,y];box=null
+ }
+ canvas.onpointermove=e=>{
+  if(!drag||!canvas.hasPointerCapture(e.pointerId))return
+  const [a,b]=point(e),[u,v]=drag
+  if(!selecting){x=drag[2]+a-u;y=drag[3]+b-v;draw();return}
+  const left=Math.min(a,u),top=Math.min(b,v),w=Math.abs(a-u),h=Math.abs(b-v)
+  box=[left,top,w,h]
+  draw()
+  ctx.save()
+  ctx.fillStyle='#0007';ctx.beginPath();ctx.rect(0,0,720,720);ctx.rect(...box);ctx.fill('evenodd')
+  ctx.strokeStyle='white';ctx.lineWidth=4;ctx.strokeRect(...box);ctx.restore()
+ }
+ canvas.onpointerup=e=>{
+  if(!drag||!selecting||!e.isPrimary)return
+  drag=null
+  if(!box)return
+  const [a,b,w,h]=box,{left,top,scale}=view
+  const l=Math.max(a,left),t=Math.max(b,top)
+  const width=Math.min(a+w,left+source[2]*scale)-l,height=Math.min(b+h,top+source[3]*scale)-t
+  if(Math.min(width,height)<36){draw();return}
+  source=[source[0]+(l-left)/scale,source[1]+(t-top)/scale,width/scale,height/scale]
+  fit()
+ }
+ canvas.onlostpointercapture=()=>{if(drag&&selecting)draw();drag=null}
  async function load(file){
   const url=file?URL.createObjectURL(file):i.photo
   btn.disabled=field.disabled=true
@@ -383,20 +471,12 @@ function photoEditor(i){
  name.oninput=()=>{auto=!name.value.trim()}
  kind.onchange=suggest
  zoom.oninput=draw
- canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,x,y]}
- canvas.onpointermove=e=>{
-  if(!drag||!canvas.hasPointerCapture(e.pointerId))return
-  x=drag[2]+(e.clientX-drag[0])*480/canvas.clientWidth
-  y=drag[3]+(e.clientY-drag[1])*480/canvas.clientHeight
-  draw()
- }
- canvas.onlostpointercapture=()=>{drag=null}
  modal.onclose=()=>{img=null;modal.onclose=null}
- return ()=>edited?jpeg(canvas):i.photo
+ return ()=>edited?jpeg(canvas,.88):i.photo
 }
 function editor(old){
  const i=old||{id:crypto.randomUUID(),name:'',photo:'',bought:today(),days:[]}
- modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="480" height="480" id="crop" style="display:block;width:100%;max-width:245px;margin:auto;border-radius:16px;touch-action:none"></canvas><header><small>拖动照片调整位置</small><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 480 × 480 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
+ modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><small>习惯系统裁剪？先在「照片」中编辑并点完成，再选图。</small><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="720" height="720" id="crop" style="display:block;width:100%;max-width:340px;margin:auto;border-radius:16px;touch-action:none"></canvas><header><small id="cropHint" style="flex:1">拖动照片调整位置</small><button type="button" id="clip">框选裁剪</button><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 720 × 720 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><div>适穿季节</div><div id="seasons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0">'+seasons.map(s=>'<button type="button">'+s+'</button>').join('')+'</div><small id="seasonHint"></small><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
  modal.showModal();modal.scrollTop=0
  $('#cancel').onclick=()=>modal.close()
  const times=$('#times')
@@ -409,7 +489,7 @@ function editor(old){
  $('#more').onclick=()=>{times.stepUp();refresh()}
  times.oninput=$('#price').oninput=refresh
  refresh()
- const getPhoto=photoEditor(i)
+ const getPhoto=photoEditor(i),getSeasons=seasonEditor(i)
  if(old)$('#remove').onclick=()=>{if(confirm('删除这件衣物与所有穿着记录？'))save(items.filter(x=>x!==old))}
  $('form').onsubmit=e=>{
  e.preventDefault()
@@ -420,7 +500,8 @@ function editor(old){
  query=''
  managing=false
  category='全部类别'
- save([{...i,manual:times.valueAsNumber-dated(i),name,photo,price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value},...items.filter(x=>x!==old)])
+ season='全部季节'
+ save([{...i,manual:times.valueAsNumber-dated(i),name,photo,seasons:getSeasons(),price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value},...items.filter(x=>x!==old)])
  }
 }
 function summary(a){return a.length+' 件衣物、'+a.reduce((s,i)=>s+total(i),0)+' 次穿着、'+a.filter(i=>i.photo).length+' 张照片'}
@@ -436,6 +517,7 @@ function valid(data){
  const a=data.items
  return ['yixu-1','yixu-2'].includes(data.format)&&Array.isArray(a)&&new Set(a.map(i=>i.id)).size===a.length&&a.every(i=>
  typeof i.id==='string'&&/^[a-f0-9-]{36}$/.test(i.id)&&typeof i.name==='string'&&i.name.trim()&&i.name.length<=80&&kinds.includes(i.kind)&&choices.includes(i.choice)&&Number.isSafeInteger(i.price)&&i.price>=0&&i.price<=99999999900&&validDate(i.bought)&&Array.isArray(i.days)&&new Set(i.days).size===i.days.length&&i.days.every(d=>validDate(d)&&d>=i.bought)&&
+ (i.seasons===undefined||Array.isArray(i.seasons)&&i.seasons.length<=4&&i.seasons.every(s=>seasons.includes(s)))&&
  (i.manual===undefined||Number.isSafeInteger(i.manual)&&i.manual>=0)&&
  (i.extra===undefined||i.extra&&typeof i.extra==='object'&&!Array.isArray(i.extra)&&Object.entries(i.extra).every(([d,v])=>i.days.includes(d)&&Number.isSafeInteger(v)&&v>0))&&Number.isSafeInteger(total(i))&&typeof i.photo==='string'&&(!i.photo||/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(i.photo)))
 }
