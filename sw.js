@@ -1,4 +1,4 @@
-const version='1.7.0'
+const version='1.8.0'
 const files=['./','./app.js','./manifest.webmanifest','./icon.png','./rail.svg']
 const cacheName='yixu-'+version
 self.oninstall=e=>e.waitUntil((async()=>{
