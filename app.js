@@ -43,6 +43,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.9.0','衣橱累计次数旁显示购入价。框选后可拖动原图、调整四角，确认后再裁剪。'],
  ['1.8.1','新照片恢复为 480 × 480，保留原图框选裁剪与缩放。已有照片不会自动重压。'],
  ['1.8.0','衣橱可按季节和类别组合筛选，添加衣物时预选季节，支持多选。新增原图框选裁剪，新照片保存为 720 像素方图。'],
  ['1.7.0','衣橱和穿搭统一缩略图大小与留白。自动整理纯色背景商品图，复杂照片保留完整画面，不改动已存照片。'],
@@ -232,7 +233,7 @@ function grid(){
  const list=items.filter(i=>page===1?i.bought<=date:(category==="全部类别"||category===i.kind)&&(season==='全部季节'||(season==='未标注'?!i.seasons?.length:i.seasons?.includes(season)))&&(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
  $('section').innerHTML=list.map(i=>{
  const key=' data-id="'+i.id+'"'
- const content='<img loading="lazy" style="background:#f2f1eb" alt="" src="'+(previews.get(i)||i.photo||'rail.svg')+'">'+esc(i.name)+'<br><small>累计 '+total(i)+' 次'
+ const content='<img loading="lazy" style="background:#f2f1eb" alt="" src="'+(previews.get(i)||i.photo||'rail.svg')+'">'+esc(i.name)+'<br><small>累计 '+total(i)+' 次'+(page===0?' · '+money(i.price):'')
  if(page===0){
   const card=managing?'<button class="card"'+key+'>'+content+' · 编辑</small></button>':'<div class="card">'+content+'</small></div>'
   return '<div class="piece">'+card+'</div>'
@@ -397,29 +398,54 @@ function photoEditor(i){
   }
   name.value=Object.keys(votes).sort((a,b)=>votes[b]-votes[a])[0]+kind.value
  }
- const clip=$('#clip')
- let box,source,view,selecting=false
+ const clip=$('#clip'),apply=$('#applyCrop')
+ let box,source,view,before,selecting=false
  function mode(on){
-  selecting=on;drag=null
-  clip.textContent=on?'取消框选':'框选裁剪'
-  $('#cropHint').textContent=on?'拖出保留区域，松手裁剪':'拖动照片调整位置'
-  zoom.disabled=on
+  selecting=on;drag=box=null
+  clip.textContent=on?'取消':'框选裁剪'
+  btn.disabled=on;apply.hidden=!on
+ }
+ function corners(){
+  const [l,t,w,h]=box
+  return [[l,t],[l+w,t],[l,t+h],[l+w,t+h]]
+ }
+ function overlay(){
+  $('#cropHint').textContent=!selecting?'拖动照片调整位置':box?'拖动原图，拖四角调大小，框外可重画':'拖出要保留的区域'
+  apply.disabled=!box||Math.min(box[2],box[3])<24
+  if(!box)return
+  ctx.save()
+  ctx.fillStyle='#0007';ctx.beginPath();ctx.rect(0,0,480,480);ctx.rect(...box);ctx.fill('evenodd')
+  ctx.strokeStyle='white';ctx.lineWidth=3;ctx.strokeRect(...box)
+  ctx.fillStyle='#194e40'
+  for(const [a,b] of corners()){
+   ctx.beginPath();ctx.arc(a,b,10,0,Math.PI*2);ctx.fill();ctx.stroke()
+  }
+  ctx.restore()
  }
  function draw(){
   const [sx,sy,sw,sh]=source
   const scale=480*zoom.value/Math.max(sw,sh)
   const w=sw*scale,h=sh*scale
   const clamp=(offset,len)=>Math.max(-Math.abs(480-len)/2,Math.min(Math.abs(480-len)/2,offset))
-  x=clamp(x,w);y=clamp(y,h)
+  if(box){
+   const [a,b,d,f]=box
+   const bound=(offset,len,start,size)=>Math.min(start,Math.max(start+size-len,(480-len)/2+offset))-(480-len)/2
+   x=bound(x,w,a,d);y=bound(y,h,b,f)
+  }else{x=clamp(x,w);y=clamp(y,h)}
   view={left:(480-w)/2+x,top:(480-h)/2+y,scale}
   ctx.fillStyle='#f2f1eb';ctx.fillRect(0,0,480,480)
   ctx.imageSmoothingQuality='high'
   ctx.drawImage(img,sx,sy,sw,sh,view.left,view.top,w,h)
-  suggest()
+  if(!selecting)suggest()
+  overlay()
  }
  function fit(){mode(false);x=y=0;zoom.value='1';draw()}
  function reset(){source=[0,0,img.naturalWidth,img.naturalHeight];fit()}
- clip.onclick=()=>{mode(!selecting);draw()}
+ clip.onclick=()=>{
+  if(selecting)[x,y,zoom.value]=before
+  else before=[x,y,zoom.value]
+  mode(!selecting);draw()
+ }
  function point(e){
   const r=canvas.getBoundingClientRect()
   return [(e.clientX-r.left)*480/r.width,(e.clientY-r.top)*480/r.height].map(v=>Math.max(0,Math.min(480,v)))
@@ -427,22 +453,32 @@ function photoEditor(i){
  canvas.onpointerdown=e=>{
   if(!e.isPrimary)return
   canvas.setPointerCapture(e.pointerId)
-  drag=[...point(e),x,y];box=null
+  const [a,b]=point(e)
+  drag={a,b,x,y,pan:!selecting}
+  if(!box)return
+  const [l,t,w,h]=box,points=corners()
+  const dist=([u,v])=>Math.hypot(u-a,v-b)
+  const nearest=points.reduce((p,q)=>dist(p)<dist(q)?p:q)
+  if(dist(nearest)<32){
+   drag.a=2*l+w-nearest[0];drag.b=2*t+h-nearest[1]
+  }else drag.pan=a>=l&&a<=l+w&&b>=t&&b<=t+h
  }
  canvas.onpointermove=e=>{
   if(!drag||!canvas.hasPointerCapture(e.pointerId))return
-  const [a,b]=point(e),[u,v]=drag
-  if(!selecting){x=drag[2]+a-u;y=drag[3]+b-v;draw();return}
-  const left=Math.min(a,u),top=Math.min(b,v),w=Math.abs(a-u),h=Math.abs(b-v)
-  box=[left,top,w,h]
+  const [a,b]=point(e),{a:u,b:v}=drag
+  if(drag.pan){x=drag.x+a-u;y=drag.y+b-v}
+  else{
+   const {left,top,scale}=view
+   const l=Math.max(left,Math.min(a,u)),t=Math.max(top,Math.min(b,v))
+   const w=Math.min(left+source[2]*scale,Math.max(a,u))-l
+   const h=Math.min(top+source[3]*scale,Math.max(b,v))-t
+   if(Math.min(w,h)<24)return
+   box=[l,t,w,h]
+  }
   draw()
-  ctx.save()
-  ctx.fillStyle='#0007';ctx.beginPath();ctx.rect(0,0,480,480);ctx.rect(...box);ctx.fill('evenodd')
-  ctx.strokeStyle='white';ctx.lineWidth=4;ctx.strokeRect(...box);ctx.restore()
  }
- canvas.onpointerup=e=>{
-  if(!drag||!selecting||!e.isPrimary)return
-  drag=null
+ canvas.onpointerup=e=>{if(e.isPrimary)drag=null}
+ apply.onclick=()=>{
   if(!box)return
   const [a,b,w,h]=box,{left,top,scale}=view
   const l=Math.max(a,left),t=Math.max(b,top)
@@ -464,20 +500,23 @@ function photoEditor(i){
    $('#recrop').hidden=true
    reset();edited=true
   }catch{alert('无法读取照片，请重选 JPG 或 PNG')}
-  finally{if(file)URL.revokeObjectURL(url);field.value='';btn.disabled=field.disabled=false}
+  finally{if(file)URL.revokeObjectURL(url);field.value='';field.disabled=false;btn.disabled=selecting}
  }
  field.onchange=()=>{if(field.files[0])load(field.files[0])}
  $('#recrop').onclick=()=>load()
  $('#resetCrop').onclick=reset
  name.oninput=()=>{auto=!name.value.trim()}
  kind.onchange=suggest
- zoom.oninput=draw
+ zoom.oninput=()=>{
+  if(box)zoom.value=Math.ceil(Math.max(+zoom.value,box[2]/source[2]*Math.max(source[2],source[3])/480,box[3]/source[3]*Math.max(source[2],source[3])/480)*100)/100
+  draw()
+ }
  modal.onclose=()=>{img=null;modal.onclose=null}
  return ()=>edited?jpeg(canvas):i.photo
 }
 function editor(old){
  const i=old||{id:crypto.randomUUID(),name:'',photo:'',bought:today(),days:[]}
- modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><small>习惯系统裁剪？先在「照片」中编辑并点完成，再选图。</small><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="480" height="480" id="crop" style="display:block;width:100%;max-width:340px;margin:auto;border-radius:16px;touch-action:none"></canvas><header><small id="cropHint" style="flex:1">拖动照片调整位置</small><button type="button" id="clip">框选裁剪</button><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 480 × 480 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><div>适穿季节</div><div id="seasons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0">'+seasons.map(s=>'<button type="button">'+s+'</button>').join('')+'</div><small id="seasonHint"></small><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
+ modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><small>习惯系统裁剪？先在「照片」中编辑并点完成，再选图。</small><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="480" height="480" id="crop" style="display:block;width:100%;max-width:340px;margin:auto;border-radius:16px;touch-action:none"></canvas><small id="cropHint">拖动照片调整位置</small><header><button type="button" class="primary" id="applyCrop" hidden>确认裁剪</button><button type="button" id="clip">框选裁剪</button><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 480 × 480 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><div>适穿季节</div><div id="seasons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0">'+seasons.map(s=>'<button type="button">'+s+'</button>').join('')+'</div><small id="seasonHint"></small><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
  modal.showModal();modal.scrollTop=0
  $('#cancel').onclick=()=>modal.close()
  const times=$('#times')
