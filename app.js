@@ -42,6 +42,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.5.0','穿搭日历默认收起，选日后自动收起。只有 ＋ 和 − 能调整当天次数，点图片和文字不再修改记录，记录后衣物保持原位。'],
  ['1.4.0','照片主色与类别自动命名，支持拖动裁剪、缩放和 480 像素压缩。备份页可查看照片占用并压缩历史照片。'],
  ['1.3.0','在备份页查看当前版本、检查更新和阅读更新日志。'],
  ['1.2.0','新增穿搭日历、手动调整累计次数和「今天穿了」快捷记录。'],
@@ -85,7 +86,7 @@ function versionPanel(){
  }
 }
 
-function render(){
+function render(monthView){
  $('nav').innerHTML=['衣橱','穿搭','分析','备份'].map((s,j)=>'<button class="'+(j===page?'on':'')+'" data-tab="'+j+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[j]+'"/></svg>'+s+'</button>').join('')
  const title=['我的衣橱','穿搭日历','衣橱分析','备份与恢复'][page]
  main.innerHTML='<header><h1>'+title+'</h1>'+(page===0?'<button class="primary" id="add">＋ 添加衣物</button>':'')+'</header>'
@@ -93,7 +94,7 @@ function render(){
  main.insertAdjacentHTML('beforeend','<div class="stats"><div><small>衣物总数</small><b>'+items.length+' 件</b></div><div><small>累计购入</small><b>'+money(items.reduce((s,i)=>s+i.price,0))+'</b></div><div><small>尚未穿过</small><b>'+items.filter(i=>!total(i)).length+' 件</b></div></div>'+(items.length?'<input type="search" placeholder="买之前，搜搜款式、颜色或类别"><section class="grid"></section>':'<div class="empty"><img src="rail.svg" alt="衣架上的三件衣物"><h2>从最常穿的那件开始</h2><p>记下价格，每穿一次，看看单次成本的变化。</p><button class="primary" id="first">添加第一件衣物</button></div>'))
  if(items.length){$('input').value=query;$('input').oninput=grid;grid()}
  }else if(page===1){
- calendar()
+ calendar(monthView,!!monthView)
  grid()
  }else if(page===2){
  const worn=items.filter(i=>total(i)).sort((a,b)=>total(b)-total(a))
@@ -111,12 +112,12 @@ function render(){
  versionPanel()
  }
 }
-function calendar(){
- const [year,month]=date.split('-').map(Number)
+function calendar(view=date,expanded=false){
+ const [year,month]=view.split('-').map(Number)
  const pad=n=>String(n).padStart(2,'0')
  const start=new Date(year,month-1,1).getDay()
  const count=new Date(year,month,0).getDate()
- const prefix=date.slice(0,7)
+ const prefix=view.slice(0,7)
  const marked=new Set(items.flatMap(i=>i.days))
  const offset=n=>{
   const d=new Date(year,month-1+n,1)
@@ -128,15 +129,32 @@ function calendar(){
   cells+='<button data-day="'+key+'" aria-label="'+key+(marked.has(key)?' 有穿搭':'')+'" aria-pressed="'+(key===date)+'" class="'+(marked.has(key)?'marked':'')+'" '+(key>today()?'disabled':'')+'>'+j+'</button>'
  }
  const worn=items.filter(i=>daily(i,date))
- main.insertAdjacentHTML('beforeend','<article class="month"><header><button aria-label="上个月" data-day="'+offset(-1)+'">‹</button><strong>'+year+' 年 '+month+' 月</strong><button aria-label="下个月" data-day="'+offset(1)+'" '+(offset(1)>today()?'disabled':'')+'>›</button><button data-day="'+today()+'">今天</button></header><div class="week">'+cells+'</div></article><h2>'+month+' 月 '+Number(date.slice(-2))+' 日 · 已穿 '+worn.length+' 件</h2><p>圆点表示有穿搭。点 ＋ 或 − 调整当天次数，自动保存。</p><section class="grid"></section>')
+ const label=date===today()?'今天 · '+date.slice(5).replace('-',' 月 ')+' 日':date
+ main.insertAdjacentHTML('beforeend',`<article class="month">
+ <header><strong>${label} · 已穿 ${worn.length} 件</strong>
+ <button id="toggleMonth" style="width:auto;padding:0 10px;font-size:14px" aria-controls="dates" aria-expanded="false">展开日历</button></header>
+ <div id="dates" hidden>
+ <header style="margin-top:12px"><button aria-label="上个月" data-month="${offset(-1)}">‹</button>
+ <strong>${year} 年 ${month} 月</strong>
+ <button aria-label="下个月" data-month="${offset(1)}" ${offset(1)>today()?'disabled':''}>›</button>
+ <button data-day="${today()}">今天</button></header><div class="week">${cells}</div></div></article>
+ <p>点 ＋ 记录一次，点 − 撤销一次，自动保存。</p><section class="grid"></section>`)
+ const toggle=$('#toggleMonth'),dates=$('#dates')
+ toggle.onclick=()=>{
+  dates.hidden=!dates.hidden
+  toggle.setAttribute('aria-expanded',String(!dates.hidden))
+  toggle.textContent=dates.hidden?'展开日历':'收起日历'
+ }
+ if(expanded)toggle.click()
+
 }
 function grid(){
  const list=items.filter(i=>page===1?i.bought<=date:(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
- if(page===1)list.sort((a,b)=>Number(!!daily(b,date))-Number(!!daily(a,date)))
  $('section').innerHTML=list.map(i=>{
  const n=daily(i,page===1?date:today())
  const key=' data-id="'+i.id+'"'
- const info='<button class="card '+(page===1&&n?'active':'')+'"'+key+'>'+image(i)+esc(i.name)+'<br><small>累计 '+total(i)+' 次 · '+cost(i)+'</small></button>'
+ const content=image(i)+esc(i.name)+'<br><small>累计 '+total(i)+' 次 · '+cost(i)+'</small>'
+ const info=page===1?'<div class="card '+(n?'active':'')+'">'+content+'</div>':'<button class="card"'+key+'>'+content+'</button>'
  const controls=page===0?'<button class="quick '+(n?'done':'')+'"'+key+' data-quick="1">'+(n?'✓ 今日已穿 '+n+' 次':'今天穿了')+'</button>':
  '<div class="step"><button aria-label="当天减一次"'+key+' data-step="-1" '+(!n?'disabled':'')+'>−</button><strong>'+n+' 次</strong><button aria-label="当天加一次"'+key+' data-step="1">＋</button></div>'
  return '<div class="piece">'+info+controls+'</div>'
@@ -156,14 +174,16 @@ document.onclick=e=>{
  }
  if(b.id==='add'||b.id==='first')editor()
  if(b.id==='export')backup()
+ if(b.dataset.month){render(b.dataset.month);return}
  if(b.dataset.day){date=b.dataset.day;render();return}
  if(b.dataset.id){
   const i=items.find(x=>x.id===b.dataset.id)
-  if(!b.dataset.quick&&!b.dataset.step&&page!==1)return editor(i)
+  if(page===1&&!['1','-1'].includes(b.dataset.step))return
+  if(page!==1&&!b.dataset.quick)return editor(i)
   const d=page===1?date:today()
   const n=daily(i,d)
   if(b.dataset.quick&&n){page=1;date=d;render();scrollTo(0,0);return}
-  const updated=change(i,d,b.dataset.step?Number(b.dataset.step):n?-1:1)
+  const updated=change(i,d,page===1?Number(b.dataset.step):1)
   if(page===0)query=$('input[type=search]').value
   save(items.map(x=>x===i?updated:x),'当日 '+daily(updated,d)+' 次 · 累计 '+total(updated)+' 次')
  }
