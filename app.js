@@ -42,6 +42,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.7.0','衣橱和穿搭统一缩略图大小与留白。自动整理纯色背景商品图，复杂照片保留完整画面，不改动已存照片。'],
  ['1.6.0','衣橱卡片只展示照片、名称和累计次数。按类别筛选，新增「裤子」。点「管理」修改资料，日常穿着统一到「穿搭」记录。'],
  ['1.5.0','穿搭日历默认收起，选日后自动收起。只有 ＋ 和 − 能调整当天次数，点图片和文字不再修改记录，记录后衣物保持原位。'],
  ['1.4.0','照片主色与类别自动命名，支持拖动裁剪、缩放和 480 像素压缩。备份页可查看照片占用并压缩历史照片。'],
@@ -160,11 +161,74 @@ function calendar(view=date,expanded=false){
  if(expanded)toggle.click()
 
 }
+// 只生成显示用缩略图。先跳过旧版补边，再从四周寻找连通的纯色背景。
+const previews=new WeakMap()
+function thumbnail(img){
+ const s=400,bg='#f2f1eb'
+ const canvas=document.createElement('canvas')
+ canvas.width=canvas.height=s
+ const ctx=canvas.getContext('2d')
+ const scale=s/Math.max(img.naturalWidth,img.naturalHeight)
+ const w=Math.round(img.naturalWidth*scale),h=Math.round(img.naturalHeight*scale)
+ ctx.fillStyle=bg;ctx.fillRect(0,0,s,s)
+ ctx.drawImage(img,Math.floor((s-w)/2),Math.floor((s-h)/2),w,h)
+ const frame=ctx.getImageData(0,0,s,s),p=frame.data
+ const near=(i,c,t)=>Math.max(Math.abs(p[i*4]-c[0]),Math.abs(p[i*4+1]-c[1]),Math.abs(p[i*4+2]-c[2]))<=t
+ const paper=[242,241,235]
+ let l=0,r=s-1,u=0,b=s-1
+ const blank=(start,step)=>{
+  for(let j=6;j<s-6;j+=3)if(!near(start+j*step,paper,5))return false
+  return true
+ }
+ while(l<s/2&&blank(l,s))l++
+ while(r>s/2&&blank(r,s))r--
+ while(u<s/2&&blank(u*s,1))u++
+ while(b>s/2&&blank(b*s,1))b--
+ const width=r-l+1,height=b-u+1
+ const corners=[u*s+l,u*s+r,b*s+l,b*s+r]
+ const color=p.slice(4*corners[0],4*corners[0]+3)
+ if(corners.every(i=>near(i,color,14))&&width>30&&height>30){
+  const queue=new Int32Array(s*s)
+  let end=0
+  function add(i){
+   if(p[i*4+3]&&near(i,color,17)){
+    p[i*4+3]=0
+    queue[end++]=i
+   }
+  }
+  for(let x=l;x<=r;x++){add(u*s+x);add(b*s+x)}
+  for(let y=u;y<=b;y++){add(y*s+l);add(y*s+r)}
+  for(let j=0;j<end;j++){
+   const i=queue[j]
+   if(i%s>l)add(i-1)
+   if(i%s<r)add(i+1)
+   if(i>=(u+1)*s)add(i-s)
+   if(i<b*s)add(i+s)
+  }
+  let x0=s,y0=s,x1=0,y1=0
+  for(let y=u;y<=b;y++)for(let x=l;x<=r;x++)if(p[4*(y*s+x)+3]){
+   x0=Math.min(x0,x);x1=Math.max(x1,x)
+   y0=Math.min(y0,y);y1=Math.max(y1,y)
+  }
+  // 边缘有主体或前景过少时保留完整照片，避免误裁。
+  if(x0>l&&x1<r&&y0>u&&y1<b&&end<width*height*.95){
+   l=x0;r=x1;u=y0;b=y1
+   ctx.putImageData(frame,0,0)
+  }
+ }
+ const out=document.createElement('canvas')
+ out.width=out.height=s
+ const dest=out.getContext('2d')
+ dest.fillStyle=bg;dest.fillRect(0,0,s,s)
+ const a=r-l+1,d=b-u+1,k=s*.84/Math.max(a,d)
+ dest.drawImage(canvas,l,u,a,d,(s-a*k)/2,(s-d*k)/2,a*k,d*k)
+ return out.toDataURL('image/jpeg',.9)
+}
 function grid(){
  const list=items.filter(i=>page===1?i.bought<=date:(category==="全部类别"||category===i.kind)&&(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
  $('section').innerHTML=list.map(i=>{
  const key=' data-id="'+i.id+'"'
- const content=image(i)+esc(i.name)+'<br><small>累计 '+total(i)+' 次'
+ const content='<img loading="lazy" style="background:#f2f1eb" alt="" src="'+(previews.get(i)||i.photo||'rail.svg')+'">'+esc(i.name)+'<br><small>累计 '+total(i)+' 次'
  if(page===0){
   const card=managing?'<button class="card"'+key+'>'+content+' · 编辑</small></button>':'<div class="card">'+content+'</small></div>'
   return '<div class="piece">'+card+'</div>'
@@ -175,6 +239,17 @@ function grid(){
  '<div class="step"><button aria-label="当天减一次"'+key+' data-step="-1" '+(!n?'disabled':'')+'>−</button><strong>'+n+' 次</strong><button aria-label="当天加一次"'+key+' data-step="1">＋</button></div>'
  return '<div class="piece">'+info+controls+'</div>'
  }).join('')||'<p>'+(page?'当天没有可选衣物，请先添加衣物或检查购入日期。':'没有找到相似衣物')+'</p>'
+ if(list.some(i=>i.photo))$('section').querySelectorAll('.card img').forEach((img,j)=>{
+  const item=list[j]
+  if(!item.photo||previews.has(item))return
+  img.onload=()=>{
+   img.onload=null
+   if(!img.isConnected)return
+   const url=thumbnail(img)
+   previews.set(item,url)
+   img.src=url
+  }
+ })
 }
 document.onclick=e=>{
  const b=e.target.closest('button');if(!b)return
