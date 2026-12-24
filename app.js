@@ -18,6 +18,7 @@ function change(i,d,delta){
 }
 const cost=i=>total(i)?money(i.price/total(i))+'/次':'还没穿过'
 const positions=[0,0,0,0]
+let outfitOrder='最近购入'
 let season='全部季节'
 let query='',category='全部类别',managing=false
 let items=[],page=0,date=today(),db,timer
@@ -43,6 +44,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.10.0','穿搭默认按购入日期从新到旧排列，可切换为最近穿过或最近添加。购入价格独立成行，编辑衣物保留原添加顺序。'],
  ['1.9.0','衣橱累计次数旁显示购入价。框选后可拖动原图、调整四角，确认后再裁剪。'],
  ['1.8.1','新照片恢复为 480 × 480，保留原图框选裁剪与缩放。已有照片不会自动重压。'],
  ['1.8.0','衣橱可按季节和类别组合筛选，添加衣物时预选季节，支持多选。新增原图框选裁剪，新照片保存为 720 像素方图。'],
@@ -156,7 +158,10 @@ function calendar(view=date,expanded=false){
  <strong>${year} 年 ${month} 月</strong>
  <button aria-label="下个月" data-month="${offset(1)}" ${offset(1)>today()?'disabled':''}>›</button>
  <button data-day="${today()}">今天</button></header><div class="week">${cells}</div></div></article>
- <p>点 ＋ 记录一次，点 − 撤销一次，自动保存。</p><section class="grid"></section>`)
+ <p>点 ＋ 记录一次，点 − 撤销一次，自动保存。</p>
+ <label style="display:flex;align-items:center;gap:12px;margin-bottom:14px">穿搭排序<select id="outfitOrder" style="flex:1;margin:0">${options(['最近购入','最近穿过','最近添加'],outfitOrder)}</select></label>
+ <section class="grid"></section>`)
+ $('#outfitOrder').onchange=e=>{outfitOrder=e.target.value;grid()}
  const toggle=$('#toggleMonth'),dates=$('#dates')
  toggle.onclick=()=>{
   dates.hidden=!dates.hidden
@@ -231,6 +236,11 @@ function thumbnail(img){
 }
 function grid(){
  const list=items.filter(i=>page===1?i.bought<=date:(category==="全部类别"||category===i.kind)&&(season==='全部季节'||(season==='未标注'?!i.seasons?.length:i.seasons?.includes(season)))&&(i.kind+i.name).toLowerCase().includes($('input').value.trim().toLowerCase()))
+ if(page===1&&outfitOrder==='最近购入')list.sort((a,b)=>b.bought.localeCompare(a.bought))
+ if(page===1&&outfitOrder==='最近穿过'){
+  const last=new Map(list.map(i=>[i,i.days.reduce((latest,d)=>d>latest?d:latest,'')]))
+  list.sort((a,b)=>last.get(b).localeCompare(last.get(a)))
+ }
  $('section').innerHTML=list.map(i=>{
  const key=' data-id="'+i.id+'"'
  const content='<img loading="lazy" style="background:#f2f1eb" alt="" src="'+(previews.get(i)||i.photo||'rail.svg')+'">'+esc(i.name)+'<br><small>累计 '+total(i)+' 次'+(page===0?' · '+money(i.price):'')
@@ -516,7 +526,7 @@ function photoEditor(i){
 }
 function editor(old){
  const i=old||{id:crypto.randomUUID(),name:'',photo:'',bought:today(),days:[]}
- modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><small>习惯系统裁剪？先在「照片」中编辑并点完成，再选图。</small><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="480" height="480" id="crop" style="display:block;width:100%;max-width:340px;margin:auto;border-radius:16px;touch-action:none"></canvas><small id="cropHint">拖动照片调整位置</small><header><button type="button" class="primary" id="applyCrop" hidden>确认裁剪</button><button type="button" id="clip">框选裁剪</button><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 480 × 480 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><div>适穿季节</div><div id="seasons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0">'+seasons.map(s=>'<button type="button">'+s+'</button>').join('')+'</div><small id="seasonHint"></small><label>购入价（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
+ modal.innerHTML='<form><header><button type="button" id="cancel">取消</button><h2>'+(old?'衣物详情':'添加衣物')+'</h2><button class="primary" id="save">保存</button></header><img class="photo" style="object-fit:contain" src="'+(i.photo||'rail.svg')+'"><button type="button" id="recrop" '+(i.photo?'':'hidden')+'>调整已有照片</button><label>衣物照片（可选）<input id="pic" type="file" accept="image/*"></label><small>习惯系统裁剪？先在「照片」中编辑并点完成，再选图。</small><div id="cropTools" hidden><canvas aria-label="拖动调整构图" width="480" height="480" id="crop" style="display:block;width:100%;max-width:340px;margin:auto;border-radius:16px;touch-action:none"></canvas><small id="cropHint">拖动照片调整位置</small><header><button type="button" class="primary" id="applyCrop" hidden>确认裁剪</button><button type="button" id="clip">框选裁剪</button><button type="button" id="resetCrop">重置</button></header><label>缩放<input type="range" id="zoom" min="1" max="4" step="0.01" value="1" style="padding:0;accent-color:#194e40"></label><small>按画面中心主色和类别命名，可自行修改。保存为 480 × 480 缩略图。</small></div><label>名称<input required maxlength="80" id="name" placeholder="选图后自动命名，可修改" value="'+esc(i.name)+'"></label><label>类别<select id="kind">'+options(kinds,i.kind)+'</select></label><div>适穿季节</div><div id="seasons" style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:8px 0">'+seasons.map(s=>'<button type="button">'+s+'</button>').join('')+'</div><small id="seasonHint" style="display:block;margin-bottom:16px"></small><label for="price" style="display:block">购入价格（元）<input required id="price" type="number" inputmode="decimal" min="0" max="999999999" step="0.01" value="'+(old?i.price/100:'')+'"></label><label>购入日期<input required type="date" id="bought" max="'+([...i.days].sort()[0]||today())+'" value="'+i.bought+'"></label><div class="adjust"><strong>累计穿着次数</strong><div class="step"><button type="button" id="less" aria-label="累计减一次">−</button><input aria-label="累计穿着次数" id="times" type="number" inputmode="numeric" required min="'+dated(i)+'" max="999999999" value="'+total(i)+'"><button type="button" id="more" aria-label="累计加一次">＋</button></div><small id="detail"></small><p>可直接输入累计次数。要减少已有的日历记录，请到对应日期点减号。</p></div><label>去留<select id="choice">'+options(choices,i.choice)+'</select></label><p>最近记录 '+([...i.days].sort().pop()||'暂无')+'</p>'+(old?'<button type="button" id="remove" style="color:#a43f26">删除衣物</button>':'')+'</form>'
  modal.showModal();modal.scrollTop=0
  $('#cancel').onclick=()=>modal.close()
  const times=$('#times')
@@ -541,7 +551,8 @@ function editor(old){
  managing=false
  category='全部类别'
  season='全部季节'
- save([{...i,manual:times.valueAsNumber-dated(i),name,photo,seasons:getSeasons(),price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value},...items.filter(x=>x!==old)])
+ const updated={...i,manual:times.valueAsNumber-dated(i),name,photo,seasons:getSeasons(),price:Math.round(Number($('#price').value)*100),kind:$('#kind').value,bought:$('#bought').value,choice:$('#choice').value}
+ save(old?items.map(x=>x===old?updated:x):[updated,...items])
  }
 }
 function summary(a){return a.length+' 件衣物、'+a.reduce((s,i)=>s+total(i),0)+' 次穿着、'+a.filter(i=>i.photo).length+' 张照片'}
