@@ -28,7 +28,7 @@ openDB.onerror=()=>main.textContent='本地存储不可用，请检查 Safari �
 openDB.onsuccess=()=>{
  db=openDB.result
  const r=db.transaction('closet').objectStore('closet').get('all')
- r.onsuccess=()=>{items=r.result||[];render()}
+ r.onsuccess=()=>{items=r.result||[];render();inferColors()}
  r.onerror=()=>main.textContent='读取失败，请重试。'
 }
 function save(next,message='已保存到本机',after,undo=false){
@@ -38,7 +38,7 @@ function save(next,message='已保存到本机',after,undo=false){
  const t=db.transaction('closet','readwrite')
  t.oncomplete=()=>{
   main.inert=modal.inert=false;items=next;modal.close()
-  selected.clear();render();scrollTo(0,y);notify(message)
+  selected.clear();render();scrollTo(0,y);notify(message);inferColors()
   if(undo){
    const button=document.createElement('button')
    button.textContent='撤销'
@@ -56,6 +56,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img loading=lazy style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.18.0','按主色、名称和旧照片查找颜色，支持浅灰、米白等写法。衣橱和穿搭均可点图查看详情，关闭与编辑按钮对齐。穿搭可按累计记录筛选曾经穿过或从未穿过的衣物。'],
  ['1.17.0','值得回顾按季节、使用与同类情况列出依据。鞋包和特殊用途衣物默认不作闲置判断。'],
  ['1.16.0','按本月、近 30 天、本年或全部查看利用率、消费趋势、回收与穿着排行。'],
  ['1.15.0','支持出售、赠送、淘汰归档和恢复，保留历史穿搭并计算单次净成本。'],
@@ -114,14 +115,63 @@ function versionPanel(){
 }
 
 const colors=['黑色','白色','灰色','浅灰色','深灰色','米色','棕色','红色','粉色','橙色','黄色','绿色','青色','蓝色','深蓝色','紫色','多色','其他']
-const colorOf=i=>i.color??colors.find(c=>i.name.includes(c)&&!['蓝色','灰色','其他'].includes(c))??(['灰色','蓝色'].find(c=>i.name.includes(c))||'未标注')
+// 兼容旧衣物的简写。名称可含多个颜色，主色仍保留用户的选择。
+const colorWords=[
+ ['浅灰色',/浅灰|淡灰|银灰|花灰/],['深灰色',/深灰|炭灰|碳灰|铁灰/],
+ ['深蓝色',/深蓝|藏青|藏蓝|海军蓝/],['白色',/白色|米白|奶白|乳白|纯白|象牙白|雪白|本白|白底|白衬衫|白T|黑白/i],
+ ['米色',/米色|米白|米黄|米杏/],['黑色',/黑色|纯黑|黑白|黑底|黑T/i],
+ ['棕色',/棕色|咖啡色|褐色|深棕|浅棕/],['蓝色',/浅蓝|天蓝|湖蓝|牛仔蓝/],
+ ['粉色',/淡粉|浅粉|藕粉/]
+]
+const namesByItem=new WeakMap(),photoColors=new WeakMap()
+function titleColors(name){
+ const all=colorWords.filter(([,re])=>re.test(name)).map(([c])=>c)
+ for(const c of colors)if(c!=='其他'&&name.includes(c)&&!all.includes(c))all.push(c)
+ return all
+}
+function namedColors(i){
+ if(!namesByItem.has(i))namesByItem.set(i,titleColors(i.name))
+ return namesByItem.get(i)
+}
+const markedColor=i=>i.color&&i.color!=='未标注'?i.color:''
+const colorOf=i=>markedColor(i)||namedColors(i)[0]||photoColors.get(i)||'未标注'
+function hasColor(i,c){
+ const primary=colorOf(i)
+ if(primary===c||namedColors(i).includes(c))return true
+ if(c==='灰色')return primary.endsWith('灰色')||namedColors(i).some(v=>v.endsWith('灰色'))
+ return c==='蓝色'&&(primary==='深蓝色'||namedColors(i).includes('深蓝色'))
+}
+// 逐张处理未标色的旧照片，只在内存中缓存结果，不写入衣橱或备份。
+let readingColors=false
+async function inferColors(){
+ if(readingColors)return
+ readingColors=true
+ let changed=false
+ try{
+  let list
+  do{
+   list=items
+   for(const i of list){
+    if(list!==items)break
+    if(!i.photo||markedColor(i)||namedColors(i).length||photoColors.has(i))continue
+    let c='未标注'
+    try{c=sampleColor(await decodePhoto(i.photo))}catch{}
+    photoColors.set(i,c)
+    changed=true
+    const label=$('#detailColor')
+    if(label?.dataset.item===i.id)label.textContent=c
+   }
+  }while(list!==items)
+ }finally{readingColors=false}
+ if(changed&&page<2&&$('section')&&(filters[page].color!=='全部颜色'||filters[page].query))grid()
+}
 const lastDay=i=>i.days.reduce((a,d)=>a>d?a:d,'')
 const shownDate=i=>i.monthOnly?i.bought.slice(0,7):i.bought
 const priceText=i=>i.unknown?'价格未知':money(i.price)
 const net=i=>i.price-(i.archive?.income||0)
 const light=i=>['包袋','鞋履'].includes(i.kind)||i.special
 const dayDiff=(a,b)=>(Date.parse(a)-Date.parse(b))/86400000
-const blankFilter=()=>({query:'',kind:'全部类别',season:'全部季节',color:'全部颜色',worn:false})
+const blankFilter=()=>({query:'',kind:'全部类别',season:'全部季节',color:'全部颜色',wear:'不限次数'})
 const filters=[blankFilter(),blankFilter()]
 const orders=['最近购入','最近穿过','最近添加']
 let archived=false,selectingItems=false,shown=[],clockDay=today()
@@ -141,6 +191,12 @@ input[type=checkbox]{width:20px;min-height:20px;margin:0;accent-color:#194e40}
 #msg:has(button){pointer-events:auto}
 #msg button{margin-left:10px;color:#193f36;background:white;padding:6px 12px}
 #msg:has(button){padding:5px 7px 5px 14px}
+#wearFilter{flex:0 0 7.4em;font-size:15px}
+.sheet>header:first-child{display:grid;grid-template-columns:68px minmax(0,1fr) 68px;gap:6px;padding-block:12px}
+.sheet>header h2{margin:0;text-align:center;outline:none}
+.sheet>header button,.sheet>header #cancel{display:inline-flex;align-items:center;justify-content:center;width:68px;height:44px;min-height:44px;padding:0;border-radius:14px;line-height:1.25;appearance:none}
+.sheet>header #cancel{background:#eef2ed;color:#194e40}
+.sheet>header button:focus-visible{outline:2px solid #317260;outline-offset:2px}
 .sheet{overflow-wrap:anywhere}.sheet .photoView{display:block;width:65%;padding:0;margin:auto;background:none}
 .sheet .photoView img{width:100%;display:block;border-radius:16px}
 .sheet .photoView[aria-expanded=true]{width:100%}
@@ -158,16 +214,17 @@ function facts(pairs){
  return '<div class="facts">'+pairs.map(([label,v])=>'<div><small>'+label+'</small><strong>'+v+'</strong></div>').join('')+'</div>'
 }
 function sheet(title,content,action=''){
- modal.innerHTML='<form class="sheet"><header><button type="button" id="cancel">关闭</button><h2>'+title+'</h2>'+action+'</header>'+content+'</form>'
+ modal.innerHTML='<form class="sheet"><header><button type="button" id="cancel">关闭</button><h2 tabindex="-1" autofocus>'+title+'</h2>'+action+'</header>'+content+'</form>'
  $('#cancel').onclick=()=>modal.close()
  if(!modal.open)modal.showModal()
+ $('.sheet>header h2').focus({preventScroll:true})
  modal.scrollTop=0
 }
 function detail(i){
  const a=i.archive,days=[...i.days].sort().reverse(),month=today().slice(0,7)
  const held=a?.date||today()
  const months=(+held.slice(0,4)-Number(i.bought.slice(0,4)))*12+Number(held.slice(5,7))-Number(i.bought.slice(5,7))
- const info=[i.kind,colorOf(i),i.seasons?.join('')||'季节未标注',i.choice,i.special?'特殊用途':''].filter(Boolean).join(' · ')
+ const info=[i.kind,'<span id="detailColor" data-item="'+i.id+'">'+colorOf(i)+'</span>',i.seasons?.join('')||'季节未标注',i.choice,i.special?'特殊用途':''].filter(Boolean).join(' · ')
  sheet('衣物详情',`<button class="photoView" type="button" aria-label="切换大图" aria-expanded="false">${image(i)}</button>
  <h2>${esc(i.name)}</h2><p>${info}</p>
  ${facts([['购入价格',priceText(i)],['购入日期',shownDate(i)],['持有时长',i.monthOnly?'约 '+months+' 个月':dayDiff(held,i.bought)+' 天'],['累计穿着',total(i)+' 次'],[a?'单次净成本':'单次成本',cost(i)],['本月日历',days.filter(d=>d.startsWith(month)).reduce((n,d)=>n+daily(i,d),0)+' 次']])}
@@ -198,19 +255,19 @@ function endManage(){managing=selectingItems=false;selected.clear()}
 function finder(){
  const f=filters[page]
  main.insertAdjacentHTML('beforeend',`<div class="tools"><input id="find" type="search" aria-label="搜索衣物" placeholder="${page?'搜索衣物':'搜款式、颜色或类别'}" value="${esc(f.query)}">
- ${page?'<button id="only" aria-pressed="'+f.worn+'" class="'+(f.worn?'primary':'')+'">仅已穿</button>':'<button id="manage">'+(managing?'完成':'管理')+'</button>'}</div>
+ ${page?'<select id="wearFilter" aria-label="按累计穿着次数筛选">'+options(['不限次数','曾经穿过','从未穿过'],f.wear)+'</select>':'<button id="manage">'+(managing?'完成':'管理')+'</button>'}</div>
  <div class="filters"><select id="category" aria-label="筛选衣物类别">${options(['全部类别',...kinds],f.kind)}</select>
  <select id="season" aria-label="筛选季节">${options(['全部季节',...seasons,'未标注'],f.season)}</select>
  <select id="colorFilter" aria-label="筛选颜色">${options(['全部颜色',...colors,'未标注'],f.color)}</select></div>
  <div id="found"><small aria-live="polite"></small><button id="clear" class="textBtn">清空筛选</button></div>
- ${managing?'<div class="tools" id="manageBar"><button id="multi">'+(selectingItems?'取消多选':'多选')+'</button>'+(selectingItems?'<button id="all">全选结果</button><button class="primary" id="batch">批量设置</button>':'<small>点衣物编辑，或多选后批量设置</small>')+'</div>':''}
+ ${managing?'<div class="tools" id="manageBar"><button id="multi">'+(selectingItems?'取消多选':'多选')+'</button>'+(selectingItems?'<button id="all">全选结果</button><button class="primary" id="batch">批量设置</button>':'<small>点图片查看，点名称编辑</small>')+'</div>':''}
  <section class="grid"></section>`)
  $('#find').oninput=e=>{f.query=e.target.value;grid()}
  $('#category').onchange=e=>{f.kind=e.target.value;grid()}
  $('#season').onchange=e=>{f.season=e.target.value;grid()}
  $('#colorFilter').onchange=e=>{f.color=e.target.value;grid()}
  $('#clear').onclick=()=>{filters[page]=blankFilter();selected.clear();render()}
- if(page)$('#only').onclick=()=>{f.worn=!f.worn;render()}
+ if(page)$('#wearFilter').onchange=e=>{f.wear=e.target.value;grid()}
  else $('#manage').onclick=()=>{if(managing)endManage();else managing=true;render()}
  if(managing)$('#multi').onclick=()=>{selectingItems=!selectingItems;selected.clear();render()}
  if(selectingItems){
@@ -222,9 +279,10 @@ function finder(){
 function matches(i,f){
  if(f.kind!=='全部类别'&&i.kind!==f.kind)return false
  if(f.season!=='全部季节'&&(f.season==='未标注'?i.seasons?.length:!i.seasons?.includes(f.season)))return false
- if(f.color!=='全部颜色'&&colorOf(i)!==f.color)return false
- if(f.worn&&!daily(i,date))return false
- const text=[i.kind,i.name,colorOf(i),...(i.seasons||[])].join(' ').toLowerCase()
+ if(f.color!=='全部颜色'&&!hasColor(i,f.color))return false
+ if(f.wear==='曾经穿过'&&!total(i))return false
+ if(f.wear==='从未穿过'&&total(i))return false
+ const text=[i.kind,i.name,colorOf(i),...namedColors(i),...(i.seasons||[])].join(' ').toLowerCase()
  return f.query.trim().toLowerCase().split(/\s+/).every(t=>text.includes(t))
 }
 function rollover(){
@@ -552,7 +610,8 @@ function grid(){
  const base=items.filter(i=>page===1?i.bought<=date&&(!i.archive||date<i.archive.date||daily(i,date)):!!i.archive===archived)
  const list=base.filter(i=>matches(i,filters[page]))
  shown=list
- $('#found small').textContent='显示 '+list.length+' / '+base.length+' 件'
+ const lifetime=page===1&&filters[1].wear!=='不限次数'
+ $('#found small').textContent=(lifetime?'按累计次数 · ':'')+'显示 '+list.length+' / '+base.length+' 件'
  $('#clear').hidden=JSON.stringify(filters[page])===JSON.stringify(blankFilter())
  if(selectingItems){
   const visible=new Set(list.map(i=>i.id))
@@ -575,11 +634,11 @@ function grid(){
   return '<div class="piece">'+card+'</div>'
  }
  const n=daily(i,date)
- const info='<div class="card '+(n?'active':'')+'">'+content+' · '+cost(i)+'</small></div>'
+ const info='<button class="card '+(n?'active':'')+'"'+key+'>'+content+' · '+cost(i)+'</small></button>'
  const controls=
  '<div class="step"><button aria-label="当天减一次"'+key+' data-step="-1" '+(!n?'disabled':'')+'>−</button><strong>'+n+' 次</strong><button aria-label="当天加一次"'+key+' data-step="1" '+(i.archive&&date>=i.archive.date?'disabled':'')+'>＋</button></div>'
  return '<div class="piece">'+info+controls+'</div>'
- }).join('')||'<p>'+(!base.length?(page?'当天没有可选衣物，请检查购入和归档日期。':archived?'暂无归档衣物':'暂无在用衣物'):page&&filters[1].worn&&!base.some(i=>daily(i,date))?'这天还没有穿搭记录。取消「仅已穿」即可添加。':'没有符合条件的衣物，请清空筛选重试。')+'</p>'
+ }).join('')||'<p>'+(!base.length?(page?'当天没有可选衣物，请检查购入和归档日期。':archived?'暂无归档衣物':'暂无在用衣物'):'没有符合条件的衣物，请清空筛选重试。')+'</p>'
  if(list.some(i=>i.photo))$('section').querySelectorAll('.card img').forEach((img,j)=>{
   const item=list[j]
   if(!item.photo||previews.has(item))return
@@ -621,8 +680,8 @@ document.onclick=e=>{
    $('#all').textContent=selected.size===shown.length?'取消全选':'全选结果'
    return
   }
-  if(page===0&&managing)return editor(i)
-  if(page===2||page===0)return detail(i)
+  if(page===0&&managing&&!e.target.closest('img'))return editor(i)
+  if(page===2||page===0||b.classList.contains('card'))return detail(i)
   if(page!==1||!['1','-1'].includes(b.dataset.step))return
   if(clockDay!==today()&&date===clockDay){rollover();notify('已切换到今天，请重新确认');return}
   if(i.archive&&date>=i.archive.date&&b.dataset.step==='1')return notify('已归档，仅可撤销这天的记录')
@@ -739,17 +798,20 @@ function photoEditor(i){
  const canvas=$('#crop'),ctx=canvas.getContext('2d'),zoom=$('#zoom'),btn=$('#save')
  let img,x=0,y=0,drag,edited=false,auto=!i.name
  const colorField=$('#color')
- let fixed=i.color!==undefined
- colorField.onchange=()=>{fixed=true}
+ let fixed=!!markedColor(i)
+ colorField.onchange=()=>{
+  fixed=true
+  if(auto&&img)name.value=(colorField.value==='未标注'?'':colorField.value)+kind.value
+ }
  function suggest(){
   if(!img||(!auto&&fixed))return
   const c=sampleColor(canvas)
-  if(!fixed)colorField.value=c
-  if(auto)name.value=colorField.value+kind.value
+  if(!fixed)colorField.value=(!auto&&titleColors(name.value)[0])||c
+  if(auto)name.value=(colorField.value==='未标注'?'':colorField.value)+kind.value
  }
  if(i.photo&&!fixed&&colorOf(i)==='未标注'){
   decodePhoto(i.photo).then(pic=>{
-   if(!fixed&&!img&&field.isConnected)colorField.value=sampleColor(pic)
+   if(!fixed&&!img&&field.isConnected&&colorField.value==='未标注')colorField.value=sampleColor(pic)
   }).catch(()=>{})
  }
  const clip=$('#clip'),apply=$('#applyCrop')
@@ -859,7 +921,10 @@ function photoEditor(i){
  field.onchange=()=>{if(field.files[0])load(field.files[0])}
  $('#recrop').onclick=()=>load()
  $('#resetCrop').onclick=reset
- name.oninput=()=>{auto=!name.value.trim()}
+ name.oninput=()=>{
+  auto=!name.value.trim()
+  if(!fixed)colorField.value=titleColors(name.value)[0]||(img?sampleColor(canvas):colorOf(i))
+ }
  kind.onchange=suggest
  zoom.oninput=()=>{
   if(box)zoom.value=Math.ceil(Math.max(+zoom.value,box[2]/source[2]*Math.max(source[2],source[3])/480,box[3]/source[3]*Math.max(source[2],source[3])/480)*100)/100
