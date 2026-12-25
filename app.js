@@ -56,6 +56,7 @@ const options=(a,v)=>a.map(x=>'<option '+(v===x?'selected':'')+'>'+x+'</option>'
 const image=i=>'<img loading=lazy style="object-fit:contain;background:#f2f1eb" alt="" src="'+(i.photo||'rail.svg')+'">'
 // 发布时在此表首行加入版本和更新说明，最后同步发布 sw.js 中的版本号。
 const releases=[
+ ['1.18.1','修复衣橱与穿搭列表偶发的图片空白。缩略图生成或加载失败时保留本机照片，返回前台时重新加载未显示的图片。'],
  ['1.18.0','按主色、名称和旧照片查找颜色，支持浅灰、米白等写法。衣橱和穿搭均可点图查看详情，关闭与编辑按钮对齐。穿搭可按累计记录筛选曾经穿过或从未穿过的衣物。'],
  ['1.17.0','值得回顾按季节、使用与同类情况列出依据。鞋包和特殊用途衣物默认不作闲置判断。'],
  ['1.16.0','按本月、近 30 天、本年或全部查看利用率、消费趋势、回收与穿着排行。'],
@@ -292,8 +293,12 @@ function rollover(){
  clockDay=now
  if(db&&!modal.open&&page!==3)render()
 }
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)rollover()})
-window.addEventListener('pageshow',rollover)
+function resume(){
+ rollover()
+ if(page<2&&$('section')&&[...document.querySelectorAll('.card img')].some(img=>img.hasAttribute('src')&&!img.naturalWidth))grid()
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)resume()})
+window.addEventListener('pageshow',e=>{if(e.persisted)resume();else rollover()})
 setInterval(rollover,60000)
 const fullDate=d=>d.length===7?d+'-01':d
 function sampleColor(img){
@@ -488,6 +493,7 @@ function review(now,add){
 }
 
 function render(monthView){
+ nearCards?.disconnect()
  $('nav').innerHTML=['衣橱','穿搭','分析','备份'].map((s,j)=>'<button class="'+(j===page?'on':'')+'" data-tab="'+j+'"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"><path d="'+icons[j]+'"/></svg>'+s+'</button>').join('')
  const title=['我的衣橱','穿搭日历','衣橱分析','备份与恢复'][page]
  main.innerHTML='<header><h1>'+title+'</h1>'+(page===0?'<button class="primary" id="add">＋ 添加衣物</button>':'')+'</header>'
@@ -545,9 +551,56 @@ function calendar(view=date,expanded=false){
 }
 // 只生成显示用缩略图。先跳过旧版补边，再从四周寻找连通的纯色背景。
 const previews=new WeakMap()
+// 本机照片先显示。只有能解码且包含图像内容的缩略图才替换它。
+function showPhoto(img,item){
+ const original=item.photo
+ const cached=previews.get(item)
+ img.onerror=()=>{
+  img.onerror=img.onload=null
+  previews.delete(item)
+  img.src=original
+ }
+ if(!cached)img.onload=async()=>{
+  img.onload=null
+  if(!img.isConnected)return
+  try{
+   const url=thumbnail(img)
+   if(!url.startsWith('data:image/jpeg;base64,'))return
+   const preview=await decodePhoto(url)
+   if(!img.isConnected||!hasContent(preview))return
+   previews.set(item,url)
+   img.src=url
+  }catch{
+   // 画布资源不足或解码失败时，原照片仍可用。
+  }
+ }
+ img.src=cached||original
+}
+function hasContent(img){
+ const probe=document.createElement('canvas')
+ probe.width=probe.height=32
+ const ctx=probe.getContext('2d')
+ ctx.drawImage(img,0,0,32,32)
+ const p=ctx.getImageData(0,0,32,32).data
+ for(let i=4;i<p.length;i+=4){
+  if(p[i+3]&&Math.max(Math.abs(p[i]-p[0]),Math.abs(p[i+1]-p[1]),Math.abs(p[i+2]-p[2]))>8)return true
+ }
+ return false
+}
+const nearCards=typeof IntersectionObserver==='undefined'?null:new IntersectionObserver(entries=>{
+ for(const {target,isIntersecting} of entries){
+  if(!isIntersecting||!target.isConnected)continue
+  nearCards.unobserve(target)
+  showPhoto(target,shown[Number(target.dataset.index)])
+ }
+},{rootMargin:'600px 0px'})
 function thumbnail(img){
+ const canvas=document.createElement('canvas'),out=document.createElement('canvas')
+ try{return drawThumbnail(img,canvas,out)}
+ finally{canvas.width=out.width=0}
+}
+function drawThumbnail(img,canvas,out){
  const s=400,bg='#f2f1eb'
- const canvas=document.createElement('canvas')
  canvas.width=canvas.height=s
  const ctx=canvas.getContext('2d')
  const scale=s/Math.max(img.naturalWidth,img.naturalHeight)
@@ -598,7 +651,6 @@ function thumbnail(img){
    ctx.putImageData(frame,0,0)
   }
  }
- const out=document.createElement('canvas')
  out.width=out.height=s
  const dest=out.getContext('2d')
  dest.fillStyle=bg;dest.fillRect(0,0,s,s)
@@ -607,6 +659,7 @@ function thumbnail(img){
  return out.toDataURL('image/jpeg',.9)
 }
 function grid(){
+ nearCards?.disconnect()
  const base=items.filter(i=>page===1?i.bought<=date&&(!i.archive||date<i.archive.date||daily(i,date)):!!i.archive===archived)
  const list=base.filter(i=>matches(i,filters[page]))
  shown=list
@@ -627,7 +680,7 @@ function grid(){
  }
  $('section').innerHTML=list.map(i=>{
  const key=' data-id="'+i.id+'"'
- const content='<img loading="lazy" style="background:#f2f1eb" alt="" src="'+(previews.get(i)||i.photo||'rail.svg')+'"><span class="caption">'+esc(i.name)+'</span><small>累计 '+total(i)+' 次'+(page===0?' · '+priceText(i):'')
+ const content='<img style="background:#f2f1eb;object-fit:contain" alt="" '+(i.photo?'':'src="rail.svg"')+'><span class="caption">'+esc(i.name)+'</span><small>累计 '+total(i)+' 次'+(page===0?' · '+priceText(i):'')
  if(page===0){
   const on=selected.has(i.id)
   const card='<button class="card '+(on?'active':'')+'"'+key+(selectingItems?' aria-pressed="'+on+'"':'')+'>'+content+'</small>'+(i.archive?'<br><small>'+i.archive.type+' · '+i.archive.date+'</small>':'')+'</button>'
@@ -641,14 +694,10 @@ function grid(){
  }).join('')||'<p>'+(!base.length?(page?'当天没有可选衣物，请检查购入和归档日期。':archived?'暂无归档衣物':'暂无在用衣物'):'没有符合条件的衣物，请清空筛选重试。')+'</p>'
  if(list.some(i=>i.photo))$('section').querySelectorAll('.card img').forEach((img,j)=>{
   const item=list[j]
-  if(!item.photo||previews.has(item))return
-  img.onload=()=>{
-   img.onload=null
-   if(!img.isConnected)return
-   const url=thumbnail(img)
-   previews.set(item,url)
-   img.src=url
-  }
+  if(!item.photo)return
+  if(!nearCards||list.length<=20)return showPhoto(img,item)
+  img.dataset.index=j
+  nearCards.observe(img)
  })
 }
 document.onclick=e=>{
